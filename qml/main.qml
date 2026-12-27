@@ -87,9 +87,9 @@ Item {
                 anchors.fill: parent
                 visible: plane.full && plane.page === "home"
                 // the layout of Zephyre195's Lysview 2.0 dashboard: the car in the middle, CarPlay and the car's state below it, the apps in a bar
-                Image { objectName: "carPicture"; x: 0; y: 80; width: parent.width; height: 490; source: "car.png"; visible: ownPicture.status !== Image.Ready }
+                Image { objectName: "carPicture"; x: 0; y: 20; width: parent.width; height: 490; source: "car.png"; visible: ownPicture.status !== Image.Ready }
                 Item {                                  // any picture: a wide one is seen whole, of a tall one the middle; it fades into the page above and below
-                    y: 80; width: parent.width; height: 490; clip: true
+                    y: 20; width: parent.width; height: 490; clip: true
                     visible: ownPicture.status === Image.Ready
                     Image {
                         id: ownPicture
