@@ -28,6 +28,25 @@ OUT = os.path.join(HERE, "build")
 PKG = os.path.join(OUT, "pkg")
 CONF = manifest.read_conf(os.path.join(HERE, "app.conf"))
 
+# FFmpeg's H.264 decoder, for a 3.0: of FFmpeg only what is needed for it, and ihu/h264 in place of the rest
+FF = os.path.join(HERE, "third_party", "ffmpeg")
+FF_PORT = os.path.join(HERE, "ihu", "h264")
+FF_FLAGS = ["-w", "-ffunction-sections", "-fdata-sections", "-I" + os.path.join(FF_PORT, "libc"), "-I" + os.path.join(HERE, "ihu", "libc"), "-DHAVE_AV_CONFIG_H",
+            "-I" + FF_PORT, "-I" + FF, "-mfpu=neon",
+            "-include", os.path.join(FF_PORT, "libc", "port.h")]
+_LAVC, _LAVU, _ARM = os.path.join(FF, "libavcodec"), os.path.join(FF, "libavutil"), os.path.join(FF, "libavcodec", "arm")
+FF_SOURCES = [os.path.join(_LAVC, f) for f in (
+    "cabac.c", "golomb.c", "h264_cabac.c", "h264_cavlc.c", "h264_direct.c", "h264_loopfilter.c", "h264_mb.c", "h264_parse.c",
+    "h264_picture.c", "h264_ps.c", "h264_refs.c", "h264_slice.c", "h264chroma.c", "h264data.c", "h264dec.c", "h264dsp.c",
+    "h264idct.c", "h264pred.c", "h264qpel.c", "h2645_parse.c", "h2645_vui.c", "h2645data.c", "mathtables.c", "refstruct.c",
+    "startcode.c", "videodsp.c", "vlc.c")]
+FF_SOURCES += [os.path.join(_LAVU, f) for f in ("log2_tab.c", "reverse.c")]
+FF_SOURCES += [os.path.join(_ARM, f) for f in (
+    "h264chroma_init_arm.c", "h264pred_init_arm.c", "h264qpel_init_arm.c", "videodsp_init_arm.c", "videodsp_init_armv5te.c",
+    "h264cmc_neon.S", "h264dsp_neon.S", "h264idct_neon.S", "h264pred_neon.S", "h264qpel_neon.S", "hpeldsp_neon.S", "neon.S",
+    "videodsp_armv5te.S")]
+FF_SOURCES += [os.path.join(FF_PORT, f) for f in ("deblock.c", "h264.c", "arm.S", "cabac_arm.S", "mem.S")]
+
 
 def compile_all(cc, flags, sources, objdir):
     """compiles all of them, several at a time; returns the objects"""
@@ -51,14 +70,17 @@ def program():
     tc.imports("coredll", [os.path.join(SDK, "spec", "coredll.spec"), os.path.join(view, "coredll_more.spec")])
     flags = tc.cflags + ["-Wall", "-Wextra", "-Wframe-larger-than=3900", "-I" + os.path.join(HERE, "ihu", "libc"), "-ffile-prefix-map=%s=." % HERE, '-DAPP_VERSION="%s"' % CONF["VersionName"]]
     exes = []
-    for exe, folder, libs, more in ((CONF["ViewProcess"], view, "qt", []), ("Web.exe", web, "webqt", [os.path.join(view, "util.c")])):
+    shutil.rmtree(os.path.join(OUT, "ff"), ignore_errors=True)
+    os.makedirs(os.path.join(OUT, "ff"))
+    ff = compile_all(tc.cc, tc.cflags + ["-ffile-prefix-map=%s=." % HERE] + FF_FLAGS, FF_SOURCES, os.path.join(OUT, "ff"))
+    for exe, folder, libs, more in ((CONF["ViewProcess"], view, "qt", []), ("Web.exe", web, "webqt", [os.path.join(view, "util.c"), os.path.join(view, "rt_div.c")])):
         tc.cxx_imports(libs, os.path.join(folder, "qt.imports"))
         objdir = os.path.join(OUT, os.path.basename(folder))
         shutil.rmtree(objdir, ignore_errors=True)
         os.makedirs(objdir)
         c = compile_all(tc.cc, flags, sorted(glob.glob(folder + "/*.c")) + more, objdir)
         cxx = compile_all(tc.cxx, flags + tc.cxxflags, sorted(glob.glob(folder + "/*.cpp")), objdir)
-        exes.append(tc.link(exe, c + cxx, ["coredll", libs]))
+        exes.append(tc.link(exe, c + cxx + (ff if folder == view else []), ["coredll", libs]))
     return exes
 
 
@@ -186,6 +208,7 @@ def package():
     os.makedirs(os.path.join(PKG, "licenses"))
     shutil.copy(os.path.join(HERE, "LICENSE"), os.path.join(PKG, "licenses", "GPL-2.0.txt"))
     shutil.copy(os.path.join(HERE, "ihu", "openihu", "LICENSE"), os.path.join(PKG, "licenses", "openihu.txt"))
+    shutil.copy(os.path.join(FF, "COPYING.LGPLv2.1"), os.path.join(PKG, "licenses", "ffmpeg.txt"))
     shutil.copy(os.path.join(HERE, "NOTICE.txt"), os.path.join(PKG, "licenses"))
     manifest.write_manifest(CONF, os.path.join(PKG, "ManifestFile.ini"))
     print("package folder %s (%d kB)" % (PKG, sum(os.path.getsize(f) for f in glob.glob(PKG + "/**/*.*", recursive=True)) // 1024))

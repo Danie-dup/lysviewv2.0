@@ -74,11 +74,13 @@ class Ihu:
         self.lib = os.path.join(out, "lib")
         os.makedirs(self.inc, exist_ok=True)
         os.makedirs(self.lib, exist_ok=True)
-        target = ["-target", "thumb-windows-msvc", "-mcpu=cortex_a15", "-nostdlib"]
+        # an IHU 3.0 is a Cortex-A9: no hardware divide and no VFPv4. a15/vfpv4 makes clang emit udiv/sdiv/vfma,
+        # and the first one the app runs is an illegal instruction that reboots the unit. Divides go through view/rt_div.c.
+        target = ["-target", "thumb-windows-msvc", "-mcpu=cortex_a9", "-nostdlib"]
         self.cc = zig("cc") + target
         self.cxx = zig("c++") + target
         # zig's driver does not know -mno-movt, so it goes to clang directly
-        self.cflags = ["-mthumb", "-mfpu=vfpv4-d16", "-mno-unaligned-access", "-fno-vectorize", "-fno-slp-vectorize",
+        self.cflags = ["-mthumb", "-mfpu=vfpv3-d16", "-mno-unaligned-access", "-fno-vectorize", "-fno-slp-vectorize",
                        "-Xclang", "-target-feature", "-Xclang", "+no-movt", "-O2", "-ffreestanding", "-fno-builtin",
                        "-fno-stack-protector", "-mno-stack-arg-probe", "-fshort-wchar", "-Wno-unused-function", "-Wno-macro-redefined",
                        "-I", self.inc, "-I", os.path.join(sdk, "include")]

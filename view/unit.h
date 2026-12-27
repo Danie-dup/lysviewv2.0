@@ -24,6 +24,7 @@ typedef struct { int cs[8]; } lock;                    /* CRITICAL_SECTION */
 #define lock_in(l) EnterCriticalSection(l)
 #define lock_out(l) LeaveCriticalSection(l)
 HANDLE thread_start(const char *name, DWORD (*fn)(void *), void *arg, DWORD stack, int priority);     /* 251: normal; smaller is more urgent */
+int thread_priority(HANDLE thread, int priority);
 void *dll_function(HANDLE dll, const char *name);      /* with a line in the log if it is not there */
 HANDLE dll_load(const char *name);
 extern void *(*copy_fast)(void *, const void *, size_t);    /* the unit's own memcpy */
@@ -47,15 +48,18 @@ void carplay_end(void);                                /* before the program end
 void set_start_codes(u8 *p, u32 n);                    /* in place of each unit's length */
 /* ---- video.c ---- */
 extern volatile int video_failed;                      /* 1: the decoder cannot be had */
+extern volatile int video_broken;                      /* 1: a picture was not whole, and none can be shown until the next key picture, which the phone only sends when it begins anew */
 extern volatile unsigned video_pictures;               /* how many have been decoded */
 void video_start(int width, int height, int crop_x, int crop_y, int crop_w, int crop_h);     /* a new stream */
 void video_push(const u8 *p, u32 n, u32 ts, int config);
 int video_room(void);                                  /* how many more video_push takes now */
 void video_stop(void);
-/* the newest picture: planes of w x h bytes and w/2 x h/2 pairs; 0: none. Drawing thread only; it stays valid until the next call. */
-const u8 *video_take(const u8 **uv, int *w, int *h, int *fresh);
+/* the newest picture; 0: none. Drawing thread only; it stays valid until the next call. */
+typedef struct { const u8 *y, *u, *v; int row, uv_row, w, h, fresh; } video_picture;      /* row, uv_row: bytes in a row, perhaps more than are seen. v 0: u has pairs of both */
+int video_take(video_picture *p);
 
 /* ---- screen.c ---- */
+void screen_swapped(void);                             /* after each time the window was drawn */
 int screen_start(void);
 void screen_place(int x, int y, int w, int h, int web);      /* web: the browser's picture, not the iPhone's */
 void screen_draw(void);

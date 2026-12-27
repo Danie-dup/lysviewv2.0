@@ -1,10 +1,16 @@
 /* video.c - the unit's own H.264 decoder (Renesas OpenMAX IL, libomxr_core.dll), used the way the unit's DecoderFilterH264.dll
  * uses it, and the pictures it makes. From SensusAuto, whose decoder this is.
  *
- *   carplay.c -> queue -> [decoder thread] -> OMX -> [picture thread]: copy -> one of four pictures -> the drawing thread
+ *   carplay.c -> queue -> [decoder thread] -> OMX -> [picture thread]: copy -> one of three pictures -> the drawing thread
+ *
+ * An IHU 3.0 has no such library, and its one decoder is the unit's own player's. There FFmpeg's decoder does it on the processor:
+ *
+ *   carplay.c -> queue -> [decoder thread] -> one or two threads that decode -> the drawing thread, straight from the decoder's memory
  *
  * The parameter numbers and structures were read out of the unit's DLLs. Structures are arrays of 32-bit words here. */
 #include "unit.h"
+#include "h264.h"
+#include "../ihu/h264/h264.h"
 
 enum { STATE_LOADED = 1, STATE_IDLE = 2, STATE_RUN = 3, CMD_STATE = 0 };
 enum { P_VIDEO_INIT = 0x01000004, P_PORT = 0x02000001, P_FORMAT = 0x06000001, P_STORE_UNIT = 0x7F005000 };
@@ -31,34 +37,46 @@ static volatile int asked, wanted;                     /* asked: counts video_st
 static lock lk;
 static HANDLE work, room, state_event, filled_event;
 volatile unsigned video_pictures;
-volatile int video_failed;
+volatile int video_failed, video_broken;
 
 /* ---- the queue from carplay.c ---- */
 #define SLOTS 24
 static struct { u8 *p; u32 n, cap, ts; int config; } slot[SLOTS];
 static u32 slot_in, slot_out, slots_full;
+static u32 in_use = SLOTS;                             /* the slot the decoder reads; SLOTS: none */
 
 /* ---- the pictures ---- */
-static u8 *picture[4];
+enum { PICTURES = 3 };                                 /* of the unit's decoder: the newest, the one on the screen, and one that is filled */
+static u8 *picture[PICTURES];
 static u32 picture_room;
-static int pic_w, pic_h, newest = -1, showing = -1, looking = -1, is_fresh, picture_mode;
+/* ---- of the decoder on the processor ---- */
+static u32 cores = 1, core_seen;                       /* core_seen: a bit for each that has decoded a picture */
+static DWORD (*which_core)(void);
+static u32 pictures_in, key_in, key_out;               /* numbers of pictures: the last one, the last key picture that went in, and that came out */
+static volatile u32 failed;                            /* the last one that is broken. Nothing is shown from it on until the next key picture */
+
+static HANDLE worker_is[H264_WORKERS];
+static void let_go_of(h264_picture *p) { if (p->of) h264_release(p); p->of = 0; }      /* under lk */
+
+static int pic_w, pic_h, pic_row, newest = -1, showing = -1, is_fresh, picture_mode;
+static h264_picture got_now[H264_WORKERS], next_one, on_screen;      /* of the one on the processor: its own pictures, held. `of` 0: none */
 
 void video_push(const u8 *p, u32 n, u32 ts, int config)
 {
   lock_in(&lk);
-  if (slot_in - slot_out >= SLOTS || !wanted) {
+  if (slot_in - slot_out >= SLOTS || slot_in % SLOTS == in_use || !wanted) {
     if (slots_full++ < 5) LOGE("[video] a picture is lost: %s", wanted ? "the decoder does not keep up" : "nothing is started");
     lock_out(&lk);
     return;
   }
   u32 i = slot_in % SLOTS;
-  if (slot[i].cap < n) {
-    u32 cap = (n + 65536) & ~65535u;
+  if (slot[i].cap < n + H264_PADDING) {
+    u32 cap = (n + H264_PADDING + 65535) & ~65535u;
     if (slot[i].p) ihu_free(slot[i].p);
     slot[i].p = ihu_alloc(cap);
     slot[i].cap = slot[i].p ? cap : 0;
   }
-  if (slot[i].cap >= n) { copy_fast(slot[i].p, p, n); slot[i].n = n; slot[i].ts = ts; slot[i].config = config; slot_in++; }
+  if (slot[i].cap >= n + H264_PADDING) { copy_fast(slot[i].p, p, n); memset(slot[i].p + n, 0, H264_PADDING); slot[i].n = n; slot[i].ts = ts; slot[i].config = config; slot_in++; }
   else LOGE("[video] no memory for a picture of %u bytes", n);
   lock_out(&lk);
   SetEvent(work);
@@ -86,6 +104,7 @@ static omx_buffer *in_all[MOST], *out_all[MOST];
 static omx_buffer *in_free[MOST], *out_full[64];
 static volatile u32 in_put, in_got, out_put, out_got;
 static u32 fed, fed_bytes, ready_told;
+static int soft;                                       /* 1: no such library, so it is decoded on the processor */
 
 static int on_omx_event(omx *h, void *app, u32 event, u32 a, u32 b, void *p)
 {
@@ -121,6 +140,7 @@ static void show_port(const char *when, const u32 *p)
 
 static int shut(void)
 {
+  if (soft && h264_most) { LOG("[video] closing the decoder, %u pictures were given to it, %u kB; it had %u kB of memory at most", fed, fed_bytes >> 10, h264_most >> 10); h264_close(); h264_most = 0; }
   if (!dec) return 0;
   LOG("[video] closing the decoder, %u pictures were given to it, %u kB", fed, fed_bytes >> 10);
   if (at_state == STATE_RUN && !go_to(STATE_IDLE, "idle")) reached(STATE_IDLE, "idle");
@@ -143,6 +163,16 @@ static int shut(void)
 static int open_decoder(int w, int h)
 {
   u32 init[4] = { 16, 0 }, unit[4] = { 16, 0 };
+  if (soft) {
+    fed = fed_bytes = ready_told = 0;
+    failed = key_in = key_out = pictures_in;           /* it begins with a key picture */
+    int n = cores > 1 ? 2 : 1;
+    if (!h264_open(n) && !h264_open(n = 1)) { LOGE("[video] the decoder cannot be opened"); return 0; }
+    int priority = cores <= 2 ? 252 : 251;            /* with two processors all else would wait for them */
+    for (int k = 0; k < n; k++) if (!thread_priority(worker_is[k], priority)) LOGE("[video] priority %d is refused, error %u", priority, GetLastError());
+    LOG("[video] the decoder on the processor runs, %d pictures at a time, priority %d", n, priority);
+    return 1;
+  }
   if (!lib.dll) {
     if (!(lib.dll = dll_load("libomxr_core.dll"))) return 0;
     lib.init = dll_function(lib.dll, "OMX_Init"); lib.deinit = dll_function(lib.dll, "OMX_Deinit");
@@ -242,12 +272,14 @@ static int give(const u8 *a, u32 an, const u8 *b, u32 bn, u32 ts)
   return 1;
 }
 
+static int decode(const u8 *p, u32 n);
+
 /* ---- the thread that feeds the decoder ---- */
 static DWORD decoder(void *unused)
 {
-  static u8 config[1024];
+  static u8 config[1024 + H264_PADDING];
   u32 config_n = 0, config_all = 0;
-  int seen = 0, open = 0, bad = 0;
+  int seen = 0, open = 0, bad = 0, again = 0;
   (void)unused;
   touch_stack(16);
   for (;;) {
@@ -255,16 +287,16 @@ static DWORD decoder(void *unused)
     if (seen != asked) {
       seen = asked;
       shut();
+      video_broken = 0;
       config_n = config_all = 0; open = 0; bad = 0;
       lock_in(&lk);
-      if (!wanted) { newest = showing = -1; slot_out = slot_in; }
+      if (!wanted) { newest = showing = -1; let_go_of(&next_one); slot_out = slot_in; }
       lock_out(&lk);
     }
     while (wanted && seen == asked) {
       u32 i, have;
-      lock_in(&lk); have = slot_in - slot_out; i = slot_out % SLOTS; lock_out(&lk);
+      lock_in(&lk); have = slot_in - slot_out; i = slot_out % SLOTS; in_use = have ? i : SLOTS; lock_out(&lk);
       if (!have) break;
-      /* the slot is ours until slot_out moves on */
       if (!open) {
         lock_in(&lk); now = want; lock_out(&lk);
         open = open_decoder(now.w, now.h) ? 1 : -1;
@@ -273,50 +305,173 @@ static DWORD decoder(void *unused)
       if (slot[i].config) {
         char h[200];
         LOG("[video] the stream's settings, %u bytes: %s", slot[i].n, hex_text(h, sizeof h, slot[i].p, slot[i].n, 48));
-        if (slot[i].n <= sizeof config) { memcpy(config, slot[i].p, slot[i].n); config_n = config_all = slot[i].n; } else LOGE("[video] settings too large");
+        if (slot[i].n <= sizeof config - H264_PADDING) { memcpy(config, slot[i].p, slot[i].n); memset(config + slot[i].n, 0, H264_PADDING); config_n = config_all = slot[i].n; } else LOGE("[video] settings too large");
       } else if (open > 0) {
         if (fed < 3 || slot[i].n > 200000) { char h[80]; LOGD("[video] picture %u, %u bytes, time %u: %s", fed, slot[i].n, slot[i].ts, hex_text(h, sizeof h, slot[i].p, slot[i].n, 16)); }
-        if (give(config, config_n, slot[i].p, slot[i].n, slot[i].ts)) { config_n = 0; bad = 0; } else bad++;
+        if (soft) {
+          if (config_n) decode(config, config_n);
+          config_n = 0;
+          if (decode(slot[i].p, slot[i].n)) again = 0;
+          else { bad = 4; again = !again && key_in == pictures_in; }      /* a key picture that came when it had stopped is given to the new one too, once */
+        } else if (give(config, config_n, slot[i].p, slot[i].n, slot[i].ts)) { config_n = 0; bad = 0; } else bad++;
         if (bad > 3 || broken > 20) {
           LOGE("[video] the decoder is started anew");
           shut(); open = 0; bad = 0; config_n = config_all;
+          if (again) continue;
+          video_broken = soft;
         }
       }
-      lock_in(&lk); if (seen == asked) slot_out++; lock_out(&lk);
+      lock_in(&lk); if (seen == asked) slot_out++; in_use = SLOTS; lock_out(&lk);
     }
   }
   return 0;
 }
 
-/* ---- the thread that takes the pictures ---- */
+/* ---- the pictures are taken over ---- */
+static int spot(u32 need)                              /* a free one, -1: no memory */
+{
+  int to = -1;
+  lock_in(&lk);
+  if (picture_room < need) {
+    newest = showing = -1;
+    for (int i = 0; i < PICTURES; i++) picture[i] = ihu_alloc(need);     /* the old ones are left: one may be on its way to the screen */
+    picture_room = need;
+    for (int i = 0; i < PICTURES; i++) if (!picture[i]) picture_room = 0;
+    if (!picture_room) for (int i = 0; i < PICTURES; i++) { if (picture[i]) ihu_free(picture[i]); picture[i] = 0; }
+  }
+  if (picture_room) for (to = 0; to == newest || to == showing; to++) ;
+  lock_out(&lk);
+  if (to < 0) LOGE("[video] no memory for pictures");
+  return to;
+}
+
+static void ready(int to, u32 w, u32 h, u32 row)
+{
+  lock_in(&lk);
+  pic_row = (int)row; pic_w = (int)w; pic_h = (int)h; newest = to; is_fresh = 1;
+  lock_out(&lk);
+  video_pictures++;
+}
+
+/* ---- on the processor: ihu/h264 decodes two pictures at a time, each on a thread of its own ---- */
+static u32 since[8];                                   /* when each went in */
+static u32 waited, held_up;                            /* ms that pictures waited because both threads were at work, and how many did */
+
+void *h264_event(void) { return CreateEventW(0, 0, 0, 0); }
+void h264_set(void *event) { SetEvent(event); }
+int h264_wait(void *event, int ms) { return WaitForSingleObject(event, (u32)ms) == 0; }
+void h264_nap(int ms) { Sleep((u32)ms); }
+static void (*work_of)(int);
+static DWORD one_worker(void *k) { touch_stack(16); work_of((int)k); return 0; }
+int h264_thread(void (*fn)(int), int k)                /* drawing goes first where there are not enough processors for all */
+{
+  work_of = fn;
+  return (worker_is[k] = thread_start(k ? "decoding 2" : "decoding 1", one_worker, (void *)k, H264_STACK, 251)) != 0;
+}
+
+static void look_for_cores(void)
+{
+  HANDLE dll = LoadLibraryW(L"coredll.dll"), me = (HANDLE)0x42;      /* GetCurrentProcess() */
+  DWORD (*total)(void) = (void *)GetProcAddressW(dll, L"CeGetTotalProcessors");
+  BOOL (*bound)(HANDLE, DWORD *) = (void *)GetProcAddressW(dll, L"CeGetProcessAffinity"), (*bind)(HANDLE, DWORD) = (void *)GetProcAddressW(dll, L"CeSetProcessAffinity");
+  DWORD to = 0;
+  which_core = (void *)GetProcAddressW(dll, L"GetCurrentProcessorNumber");
+  cores = total ? total() : 2;                         /* unknown: two threads do no harm on one */
+  int asked_it = bound && bound(me, &to);
+  LOG("[video] processors: %u%s, this program is bound to %u (%s)", cores, total ? "" : " assumed", to, asked_it ? "0: to none" : "not known");
+  if (asked_it && to && bind) LOG("[video] set free: %d", bind(me, 0));
+}
+
+/* The picture is drawn from where the decoder has put it. The rows are longer than the picture is wide */
+int h264_got(const h264_picture *p, unsigned tag, int k)
+{
+  if (p->w != now.cw || p->h != now.ch) { LOGE("[video] picture %u is %dx%d", tag >> 2, p->w, p->h); return -1; }
+  h264_hold(p);
+  got_now[k] = *p;
+  if (which_core) __sync_fetch_and_or(&core_seen, 1u << (which_core() & 31));
+  return k;
+}
+
+void h264_out(int got, int whole, unsigned tag)
+{
+  static u32 sum, most, count, first;
+  u32 n = tag >> 2, t = GetTickCount();
+  if (whole > 0 && got < 0) whole = -1;                /* not of the size that was expected */
+  if (!(tag & 2)) return;                              /* settings alone: the decoder says that there is no picture in them */
+  if (whole < 0) { LOGE("[video] picture %u cannot be shown", n); failed = n; video_broken = 1; }
+  if (whole > 0 && tag & 1) { key_out = n; video_broken = 0; }
+  if (whole <= 0 || failed >= key_out) {
+    if (got >= 0) { lock_in(&lk); let_go_of(&got_now[got]); lock_out(&lk); }
+    return;
+  }
+  const h264_picture *p = &got_now[got];
+  lock_in(&lk);
+  if (!ready_told) LOG("[video] the first picture has come out, brightness of its middle %u, rows of %d", p->y[p->y_row * (p->h / 2) + p->w / 2], p->y_row);
+  let_go_of(&next_one);                                /* it was too late for the screen */
+  if (wanted) next_one = *p; else let_go_of(&got_now[got]);
+  got_now[got].of = 0;
+  lock_out(&lk);
+  video_pictures++;
+  if (!ready_told) {
+    HANDLE e;                                          /* the unit's decoder library makes an event of this name while it is at work */
+    ready_told = 1;
+    SetLastError(0);
+    e = CreateEventW(0, 0, 0, L"AVCDECResEvent");
+    int there = GetLastError() == 183;
+    if (e) CloseHandle(e);
+    LOG("[video] the unit's own decoder is %s", there ? "in use" : "free");
+  }
+  u32 took = t - since[n % 8];
+  static u32 last;
+  if (t - last > 5000) sum = most = count = 0;         /* CarPlay was away */
+  last = t;
+  if (!count) first = t;
+  sum += took; count++;
+  if (took > most) most = took;
+  if (count == 300) {
+    LOG("[video] decoding on the processor: 300 pictures in %u ms, %u ms from in to out on average, %u at most; %u had to wait for a free thread, %u ms in all; processors used %x",
+        t - first, sum / 300, most, held_up, waited, core_seen);
+    sum = most = count = 0; held_up = waited = core_seen = 0;
+  }
+}
+
+/* A picture that is not whole is not shown, nor what comes after it, until the next key picture. 0: the decoder must be opened again */
+static int decode(const u8 *p, u32 n)
+{
+  h264_info i;
+  h264_look(&i, p, n);
+  int key = i.types >> 5 & 1, picture_in = key || i.types >> 1 & 1;
+  if (picture_in && !key && failed >= key_in) return 1;
+  u32 t = GetTickCount(), me = ++pictures_in;
+  if (key) key_in = me;
+  since[me % 8] = t;
+  int r = h264_give(p, (int)n, me << 2 | (u32)picture_in << 1 | (u32)key);
+  t = GetTickCount() - t;
+  if (t > 3) { held_up++; waited += t; }
+  if (!r || h264_dead()) { LOGE("[video] the decoder has stopped"); return 0; }
+  if (picture_in) { fed++; fed_bytes += n; }
+  return 1;
+}
+
+/* ---- the thread that takes the pictures from the unit's decoder ---- */
 static void keep(const omx_buffer *b)
 {
   const u32 *p = port[1];
   u32 row = p[14], rows = p[15] ? p[15] : p[13], w = (u32)now.cw, h = (u32)now.ch, t = GetTickCount(), need;
-  static u32 slow, most, sum, count;
+  static u32 slow, most, sum, count, last;
   int to;
+  if (t - last > 5000) count = sum = most = slow = 0;      /* CarPlay was away */
+  last = t;
   if (!row) row = (u32)((now.w + 31) & ~31);
   if (b->room && row * rows + row * h / 2 > b->room) { LOGE("[video] a picture smaller than it should be: %u bytes, row %u, rows %u", b->room, row, rows); return; }
-  need = w * h * 3 / 2;
-  if (picture_room < need) {
-    lock_in(&lk);
-    newest = showing = looking = -1;
-    for (int i = 0; i < 4; i++) picture[i] = ihu_alloc(need);     /* the old ones are left: one may be on its way to the screen */
-    picture_room = picture[0] && picture[1] && picture[2] && picture[3] ? need : 0;
-    lock_out(&lk);
-    if (!picture_room) { LOGE("[video] no memory for pictures"); return; }
-  }
-  lock_in(&lk);
-  for (to = 0; to == newest || to == showing || to == looking; to++) ;
-  lock_out(&lk);
+  u32 to_row = (w + 3) & ~3u, n = (u32)now.x + to_row <= row ? to_row : w;      /* OpenGL wants whole words */
+  need = to_row * h * 3 / 2;
+  if ((to = spot(need)) < 0) return;
   const u8 *y = b->data + b->offset + row * (u32)now.y + (u32)now.x, *uv = b->data + b->offset + row * rows + row * (u32)(now.y / 2) + (u32)now.x;
   u8 *o = picture[to];
-  for (u32 i = 0; i < h; i++, y += row, o += w) copy_fast(o, y, w);
-  for (u32 i = 0; i < h / 2; i++, uv += row, o += w) copy_fast(o, uv, w);
-  lock_in(&lk);
-  pic_w = (int)w; pic_h = (int)h; newest = to; is_fresh = 1;
-  lock_out(&lk);
-  video_pictures++;
+  for (u32 i = 0; i < h; i++, y += row, o += to_row) copy_fast(o, y, n);
+  for (u32 i = 0; i < h / 2; i++, uv += row, o += to_row) copy_fast(o, uv, n);
+  ready(to, w, h, to_row);
   t = GetTickCount() - t;
   if (t > most) most = t;
   sum += t;
@@ -349,14 +504,21 @@ static DWORD taker(void *unused)
   return 0;
 }
 
-const u8 *video_take(const u8 **uv, int *w, int *h, int *fresh)
+int video_take(video_picture *o)
 {
-  const u8 *r = 0;
+  int there = 0;
   if (!work) return 0;
   lock_in(&lk);
-  if (newest >= 0) { *fresh = is_fresh || showing != newest; is_fresh = 0; showing = newest; r = picture[newest]; *w = pic_w; *h = pic_h; *uv = r + pic_w * pic_h; }
+  if (soft) {
+    o->fresh = next_one.of != 0;
+    if (o->fresh || !wanted) { let_go_of(&on_screen); on_screen = next_one; next_one.of = 0; }
+    if (on_screen.of) { const h264_picture *p = &on_screen; o->y = p->y; o->u = p->u; o->v = p->v; o->row = p->y_row; o->uv_row = p->uv_row; o->w = p->w; o->h = p->h; there = 1; }
+  } else if (newest >= 0) {
+    o->fresh = is_fresh || showing != newest; is_fresh = 0; showing = newest;
+    o->y = picture[newest]; o->u = o->y + pic_row * pic_h; o->v = 0; o->row = o->uv_row = pic_row; o->w = pic_w; o->h = pic_h; there = 1;
+  }
   lock_out(&lk);
-  return r;
+  return there;
 }
 
 static void threads(void)
@@ -364,7 +526,9 @@ static void threads(void)
   if (work) return;
   lock_init(&lk);
   room = CreateEventW(0, 0, 0, 0); state_event = CreateEventW(0, 0, 0, 0); filled_event = CreateEventW(0, 0, 0, 0); work = CreateEventW(0, 0, 0, 0);
-  thread_start("decoder", decoder, 0, 256 * 1024, 246);
+  HANDLE own = LoadLibraryW(L"libomxr_core.dll");
+  if (!own) { soft = 1; LOG("[video] the unit has no libomxr_core.dll: it is decoded on the processor"); look_for_cores(); }
+  thread_start("decoder", decoder, 0, 256 * 1024, soft ? 251 : 246);      /* on the processor it takes long, and the unit's own threads go first */
   thread_start("pictures", taker, 0, 128 * 1024, 246);
 }
 
@@ -373,7 +537,7 @@ void video_start(int w, int h, int x, int y, int cw, int ch)
   threads();
   lock_in(&lk);
   want.w = w; want.h = h; want.x = x; want.y = y; want.cw = cw; want.ch = ch;
-  slot_out = slot_in; slots_full = 0; video_failed = 0; wanted = 1; asked++;
+  slot_out = slot_in; slots_full = 0; video_failed = video_broken = 0; wanted = 1; asked++;
   lock_out(&lk);
   SetEvent(work);
 }

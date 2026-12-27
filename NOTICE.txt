@@ -12,6 +12,10 @@ The small runtime and CE build tools are by X119 and OpenIHU contributors: see o
 Credit to sls13n for Sensus Qt interface research (MIT).
 OpenIHU also showed that CarPlay can fill a Sensus screen, and what size in millimetres it needs.
 
+On an IHU 3.0 the video is decoded by FFmpeg 7.1.6 (https://ffmpeg.org): GNU Lesser General Public License 2.1 or later, see ffmpeg.txt.
+Its files are unmodified. What stands between them and Lysview (ihu/h264) is under the same licence, and partly made from FFmpeg's own files:
+each file says from which.
+
 No vehicle software, CarPlay implementation or Qt libraries are included.
 
 ca.pem is Mozilla's list of certificate authorities, as the Python package certifi has it: Mozilla Public License 2.0, https://mozilla.org/MPL/2.0/.

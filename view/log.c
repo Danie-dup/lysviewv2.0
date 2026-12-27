@@ -150,14 +150,19 @@ __attribute__((noinline)) void touch_stack(int pages)
 
 void *(*copy_fast)(void *, const void *, size_t) = memcpy;
 
+int thread_priority(HANDLE th, int priority)
+{
+  static int (*set)(HANDLE, int);
+  if (!set) { HANDLE core = LoadLibraryW(L"coredll.dll"); if (core) set = GetProcAddressW(core, L"CeSetThreadPriority"); }
+  return !set || set(th, priority);
+}
+
 HANDLE thread_start(const char *name, DWORD (*fn)(void *), void *arg, DWORD stack, int priority)
 {
   DWORD id = 0;
   HANDLE th = CreateThread(0, stack, fn, arg, stack ? 0x10000 /* STACK_SIZE_PARAM_IS_A_RESERVATION */ : 0, &id);
   if (!th) { LOGE("[thread] %s cannot be started, error %u", name, GetLastError()); return 0; }
-  static int (*set)(HANDLE, int);
-  if (!set) { HANDLE core = LoadLibraryW(L"coredll.dll"); if (core) set = GetProcAddressW(core, L"CeSetThreadPriority"); }
-  int ok = priority != 251 && set ? set(th, priority) : 1;
+  int ok = priority == 251 || thread_priority(th, priority);
   LOGD("[thread] %s: %x, priority %d%s", name, id, priority, ok ? "" : " refused");
   return th;
 }

@@ -128,7 +128,7 @@ public:
     watch();
   }
 
-  void onFrame() { if (!frames++) LOG("[view] first frame drawn"); }
+  void onFrame() { screen_swapped(); if (!frames++) LOG("[view] first frame drawn"); }
 
   void onFull()
   {
@@ -322,7 +322,7 @@ ViewShell *shell_start(QQuickView *view)
   QIVIBuiltInSystemUI *sysui = load_ivi() ? new (ihu_alloc(1024)) QIVIBuiltInSystemUI() : 0;
   shell_meta.d.superdata = qobject_meta_import;
   ViewShell *shell = new (ihu_alloc(sizeof(ViewShell) + 64)) ViewShell(view, sysui);
-  link_signal(view->object(), "2frameSwapped()", shell, "1onFrame()", "frameSwapped");
+  link_signal(view->object(), "2frameSwapped()", shell, "1onFrame()", "frameSwapped", Qt::DirectConnection);
   if (screen_start()) link_signal(view->object(), "2afterRendering()", shell, "1onDraw()", "afterRendering", Qt::DirectConnection);
   if (sysui) {
     link_signal(sysui->object(), "2notifyWillSetWidgetState()", shell, "1onWill()", "notifyWillSetWidgetState");

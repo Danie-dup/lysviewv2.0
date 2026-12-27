@@ -18,6 +18,9 @@ It has these tiles:
 > warranty. You use it entirely at your own risk, and the authors accept no responsibility for any damage.
 >
 > Its CarPlay and browser code has run in **one car** (an IHU 3.2). The Lysview package itself has not been tried in a car yet.
+> On an **IHU 3.0** CarPlay in full view has run in one car, for over two hours, with some gaps of about two seconds. That unit has no
+> decoder for apps, so the video is decoded on the processor there. The decoder has been changed since then: that one has run
+> in the same car for 20 seconds so far. It decoded every picture, but only about half of them were drawn (15 a second).
 
 > [!IMPORTANT]
 > **This project is not affiliated with Volvo or Apple in any way**, and **no Volvo VBF files or firmware are included or will be
@@ -25,8 +28,8 @@ It has these tiles:
 
 ## What you need
 
-* A Volvo with an **IHU 3.2** head unit, with CarPlay already enabled. With any other CarPlay program than the one it was made
-  for, Lysview changes nothing and says so.
+* A Volvo with an **IHU 3.2** or **3.0** head unit, with CarPlay already enabled. With any other CarPlay program than the two it was
+  made for, Lysview changes nothing and says so.
 * A USB stick formatted as **FAT32**.
 * A computer with Python 3.9 or newer and an internet connection.
 
@@ -83,8 +86,8 @@ Good to know:
 
 The car's own program `DiPO.exe` talks to the iPhone, and still does. Lysview ([view/carplay.c](view/carplay.c)) writes a larger
 picture size into that program's memory, tells it that CarPlay is on the screen, reads the H.264 stream along with the car's own
-player, and shows it through a decoder of its own. Before it writes anything, it compares the running program with the one it was
-made for by a checksum. The browser ([web/main.cpp](web/main.cpp)) is a program of its own, so a page that ends it does not end
+player, and shows it through a decoder of its own. On an IHU 3.0 that is FFmpeg's, on the processor ([ihu/h264](ihu/h264)). Before it
+writes anything, it compares the running program with the two it was made for by a checksum. The browser ([web/main.cpp](web/main.cpp)) is a program of its own, so a page that ends it does not end
 CarPlay.
 
 ## Tests
@@ -107,7 +110,18 @@ python tests/test_unit.py
 python tests/test_web.py
 ```
 
-Run `python build.py` first. `test_web.py` also needs `gcc`.
+Run `python build.py` first. `test_web.py` also needs `gcc`. For the decoder of the IHU 3.0 there are two more:
+
+```sh
+python tests/test_h264.py
+```
+
+```sh
+python tests/test_arm.py
+```
+
+The first runs it with real threads. The second needs Docker: it runs the decoder as it is in the app on an emulated Cortex-A9, checks that
+every picture is right, and estimates how much work one is. It cannot measure time, so use it to compare two builds.
 
 ## Licence
 
@@ -115,6 +129,8 @@ Run `python build.py` first. `test_web.py` also needs `gcc`.
 * The build tools in `ihu/` are by aaayd, from [SPAppstore](https://github.com/aaayd/SPAppstore), under the
   [PolyForm Noncommercial License 1.0.0](ihu/LICENSE.md): any noncommercial use is allowed, selling is not.
 * `ihu/openihu/` is from the OpenIHU SDK, under the [MIT licence](ihu/openihu/LICENSE).
+* `third_party/ffmpeg/` is from [FFmpeg](https://ffmpeg.org) 7.1.6, unmodified, under the
+  [LGPL 2.1 or later](third_party/ffmpeg/COPYING.LGPLv2.1).
 * `web/stb/` is in the public domain. The list of certificate authorities in the package is Mozilla's, under the
   [MPL 2.0](https://mozilla.org/MPL/2.0/).
 
@@ -124,6 +140,7 @@ Run `python build.py` first. `test_web.py` also needs `gcc`.
 
 * **aaayd** ([SPAppstore](https://github.com/aaayd/SPAppstore), SensusAuto and SensusMirror)
 * [OpenIHU](https://github.com/x119/OpenIHU)
+* [FFmpeg](https://ffmpeg.org)
 * **Saki** ([sensus-capture](https://github.com/sls13n/sensus-capture))
 * **madboydwg** ([vbf-usb-pack](https://github.com/madboydwg/vbf-usb-pack))
 * **Sean Barrett** and others ([stb_image](https://github.com/nothings/stb))
