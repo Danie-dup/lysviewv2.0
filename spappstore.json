@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "name": "Lysview for the IHU 3.0",
+  "discoverable": false,
+  "apps": [
+    {
+      "id": "0x4F4900B9",
+      "name": "Lysview",
+      "version": "0.1.0-beta",
+      "versionCode": 1,
+      "summary": "CarPlay in full view on an IHU 3.0, with your own car on the home screen",
+      "author": "kaamo5",
+      "url": "packages/0x4F4900B9-0.1.0-beta.zip",
+      "size": 626468,
+      "sha256": "b905033b7cd89d6a4071822f55ca2bcad9af084af693c5309317fa615b92ce9b",
+      "ihu": [
+        "3.0"
+      ]
+    }
+  ]
+}

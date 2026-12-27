@@ -37,6 +37,18 @@ Its home screen shows your car, and has:
 * A USB stick formatted as **FAT32**.
 * A computer with Python 3.9 or newer and an internet connection.
 
+## Install with Homebrew (IHU 3.0)
+
+If your car has [Homebrew](https://github.com/aaayd/SPAppstore), you need neither a computer nor a USB stick:
+
+1. In Homebrew, open **Repositories**, tap **Add repository** and type `kaamo5/lysviewv2.0`.
+2. On the **Apps** tab, tap **Lysview**, then **Install**.
+
+If Lysview was installed in another way before, remove it there first: Homebrew leaves such an app alone. Its settings and your car's
+picture go with it, so plug the stick with `car.png` in again afterwards. This package has not been installed through Homebrew in a car yet.
+
+Or build it yourself and install it from a USB stick:
+
 ## 1. Build the file for the USB stick
 
 Download this repository (**Code**, **Download ZIP**, then unpack it) or clone it. In its folder:
