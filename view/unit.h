@@ -87,6 +87,11 @@ unsigned web_text(const u16 **url, const u16 **title); /* counts up when they ar
 const u32 *web_take(int *w, int *h, int *fresh);       /* drawing thread; then web_taken */
 void web_taken(void);
 
+/* ---- car.c: doors, windows, tyres and the trip computer, from the unit's QtVictoriaIF.dll ---- */
+extern char car_says[220];                             /* numbers for qml/Car.qml, "": none yet */
+void car_beat(void);                                   /* once a second, on the window's thread */
+void car_normal(void);                                 /* everything is shut and right now */
+
 /* ---- unit.cpp ---- */
 int unit_start(void *block);                           /* web_block; again for each start of the browser; 0: no site can be registered */
 void unit_beat(void);

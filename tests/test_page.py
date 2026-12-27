@@ -100,6 +100,7 @@ def tap(name):
 
 
 detail = lambda stop: part(stop).property("detail")
+note = lambda: part("note").property("text")
 def did(what, *expected):
     """the commands since the last time"""
     check(what, commands == list(expected), commands); commands.clear()
@@ -111,19 +112,19 @@ place(4); look("nothing found yet")
 tap("carplayTile"); did("CarPlay does nothing before the car's program is found")
 tell(car=1); look("no iPhone")
 tap("carplayTile"); did("CarPlay sets the size and waits for the iPhone", (1, 1), (2, 1))
-tell(size=2); look("waiting"); check("which it says", "by itself" in detail("carplayTile"))
-tell(car=2); look("ready"); check("ready", "Tap to open" in detail("carplayTile"))
+tell(size=2); look("waiting"); check("which it says", "by itself" in note() and "Waiting" in detail("carplayTile"))
+tell(car=2); look("ready"); check("ready", "iPhone connected" in detail("carplayTile") and note() == "")
 tap("carplayTile"); did("one tap opens it", (2, 1))
 tell(live=1); look("asking"); tap("carplayTile"); did("while it asks, a tap stops it", (2, 0))
 tell(live=2, pictureHeight=856); look("live"); check("the page makes room", not part("carplayTile").isVisible() and not part("again").isVisible())
 tap("touch"); did("a finger on the picture is told at once", (3, 1))
 tell(size=1, pictureHeight=480); look("live, small"); check("a small picture says how it gets large", part("again").isVisible() and part("again").property("y") > 188 + 480)
 place(3); did("leaving full view ends it", (2, 0))
-tell(live=0, pictureHeight=0); place(4); look("small"); check("and the dashboard is there again, with what is left to do", part("carplayTile").isVisible() and "Reconnect the iPhone" in detail("carplayTile"), detail("carplayTile"))
+tell(live=0, pictureHeight=0); place(4); look("small"); check("and the dashboard is there again, with what is left to do", part("carplayTile").isVisible() and "connect it again" in note(), note())
 tell(size=0); tap("carplayTile"); did("an iPhone that was there before: the size is set for the next time, and it opens", (1, 1), (2, 1))
 for live, says in ((-1, "not found"), (-2, "did not answer"), (-3, "sent no picture"), (-4, "no second video decoder")):
     tell(live=live); look("ended %d" % live)
-    check("why it ended: " + says, says in detail("carplayTile"))
+    check("why it ended: " + says, says in note() and "try again" in detail("carplayTile"), note())
 tap("carplayTile"); commands.clear(); tell(live=0, car=2, size=2)
 
 tap("gameTile"); look("game"); game = part("game")
@@ -148,7 +149,17 @@ for i in ways or []: tap("light%d" % i)
 look("game won"); check("and says so", game.property("won") and part("score").property("text") == "All off after %d taps." % len(ways or []))
 tap("back"); check("back from the game", part("carplayTile").isVisible())
 did("the game tells the unit nothing")
-tap("videoTile"); check("YouTube is not there yet, and cannot be tapped", part("homePage").isVisible() and not part("videoTile").isEnabled()); did("and does nothing")
+# ---- the car: doors, windows, tyres (view/car.c) ----
+check("no word from the car yet", "No word" in part("carTileDetail").property("text"))
+shut = "1 0 " + "1 " * 10 + "0 " * 4 + "0 " * 14 + "0 0 0 85 45 70 0 0"
+tell(carSays=shut); check("before it knows what shut is, it asks", "Doors and tyres" in part("carTileDetail").property("text"))
+tap("carTile"); look("the car, not set"); check("the car's page", part("carPage").isVisible() and part("allShut").isVisible())
+tap("allShut"); did("all shut is told to the program", (8, 1))
+known = "1 1 " + "1 " * 10 + "0 " * 4 + "1 " * 10 + "0 " * 4 + "0 0 0 85 45 70 0 0"
+tell(carSays=known); look("the car, all shut"); check("then all is shut", detail("doorStop") == "All shut" and detail("windowStop") == "All shut" and part("learnAgain").isVisible())
+tell(carSays=known.replace("1 1 1", "1 1 2", 1)); look("the car, a door open"); check("and an open door is named", detail("doorStop") == "Open: driver", detail("doorStop"))
+tap("carBack"); check("on the home page too", "Open: driver" in part("carTileDetail").property("text") and "Open: driver" in part("date").property("text"))
+tell(carSays=""); commands.clear()
 
 # ---- the settings ----
 tell(chosen=0b01100); tap("settingsButton"); look("settings"); on = lambda: [part("setting%d" % i).property("on") for i in range(6)]
@@ -156,7 +167,7 @@ check("the switches are as the program says", part("settingsPage").isVisible() a
 for i, to in enumerate((1, 1, 0, 0, 1, 1)): tap("setting%d" % i); did("switch %d asks for the other" % i, (20 + i, to))
 tell(chosen=0b110011); check("and follows", on() == [True, True, False, False, True, True], on())
 check("before the first CarPlay there is nothing to tell", "15 seconds" in part("last").property("text")); tell(rate=195, took=28); look("settings, after CarPlay"); check("then it says how it went", "19.5 pictures a second" in part("last").property("text") and "28 ms" in part("last").property("text"))
-tap("settingsBack"); look("home, after CarPlay"); check("the home screen too", part("homePage").isVisible() and part("rateNumber").property("text") == "20")
+tap("settingsBack"); look("home, after CarPlay"); check("the home screen too", part("homePage").isVisible() and part("rateTile").property("name") == "20 a second")
 # ---- the owner's picture of the car, from a stick ----
 mine = os.path.join(os.path.dirname(PKG), "data", "car.png"); os.makedirs(os.path.dirname(mine), exist_ok=True)
 def picture(w, h, name):
@@ -209,7 +220,7 @@ tap("newsTile"); opened(); tell(live=2); check("CarPlay's picture has the place"
 
 tell(live=0, size=0)
 for car, says in ((-1, "out of reach"), (-2, "another CarPlay program")):
-    tell(car=car); look("car %d" % car); check(says, says in detail("carplayTile")); tap("carplayTile"); did("and nothing can be pressed")
+    tell(car=car); look("car %d" % car); check(says, says in note() and "Not available" in detail("carplayTile"), note()); tap("carplayTile"); did("and nothing can be pressed")
 place(3); look("home, another car"); tell(car=2); look("home, iPhone")
 tell(live=2); check("the picture is only for full view", part("open").isVisible())
 warnings = [w for w in warnings if "Injection of parameters" not in w and "font family" not in w]      # Qt 6 wants another way to write it, which Qt 5.1 does not know

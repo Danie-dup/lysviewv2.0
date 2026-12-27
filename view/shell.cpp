@@ -108,6 +108,14 @@ public:
   QObject *root() { return reinterpret_cast<QObject *>(view->rootObject()); }
   void set(const char *name, int v) { if (root()) root()->setProperty(name, QVariant(v)); }
   void set_text(const char *name, const u16 *s) { if (root()) root()->setProperty(name, QVariant(QString::fromWCharArray(s, (int)ihu_wcslen((const wchar_t *)s)))); }
+  void set_ascii(const char *name, const char *s)
+  {
+    u16 w[280];
+    int i = 0;
+    while (i < 279 && s[i]) w[i] = (u8)s[i], i++;
+    w[i] = 0;
+    set_text(name, w);
+  }
   /* The HMI is about to change this app's place, or the user has begun to swipe to another pane: say "go
    * ahead" and stay on the screen, as Volvo's own apps do. onDid says how it ended. */
   void onWill()
@@ -150,6 +158,7 @@ public:
     else if (what == 1) carplay_resize();
     else if (what == 2) carplay_show(v);
     else if (what == 3) carplay_press();
+    else if (what == 8) car_normal();
     else if (what >= WEB_OPEN) {
       if (what == WEB_OPEN && v != 0) web_height = v;
       if (what == WEB_HEIGHT) web_height = v;
@@ -249,6 +258,7 @@ private:
     for (int i = 0; i < SETTINGS; i++) chosen |= setting[i] << i;
     set("chosen", chosen); set("rate", video_rate); set("took", video_took);
     set("car", carplay_link); set("size", carplay_size); set("live", carplay_live);
+    if (beats % 100 == 1) { car_beat(); set_ascii("carSays", car_says); }      /* about once a second */
   }
 
   void watch()
