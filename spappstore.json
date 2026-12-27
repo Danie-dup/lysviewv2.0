@@ -8,7 +8,7 @@
       "name": "Lysview",
       "version": "0.1.0-beta",
       "versionCode": 1,
-      "summary": "CarPlay in full view on an IHU 3.0, with your own car on the home screen",
+      "summary": "Fork of Lystic317's Lysview (lysviewv2.0) for the IHU 3.0: CarPlay in full view, with your own car on the home screen",
       "author": "kaamo5",
       "url": "packages/0x4F4900B9-0.1.0-beta.zip",
       "size": 626468,
