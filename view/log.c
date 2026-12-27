@@ -14,7 +14,7 @@ static u32 put_at, got_at, lost, written;
 static volatile u32 on_disk;                           /* up to where of put_at */
 static wchar_t file[340];
 static HANDLE out = INVALID_HANDLE_VALUE;
-static int started;
+static int started, run;                               /* run: its number */
 static HANDLE wake;
 
 void log_line(int level, const char *f, ...)
@@ -78,11 +78,103 @@ static LONG on_crash(void **info)
   return 0;                                            /* EXCEPTION_CONTINUE_SEARCH */
 }
 
+/* what src has more than dst, which has *have bytes of it from before; if it does not, all of src. Opens src for shared read, so it works on the live log too */
+static void copy_path(const wchar_t *src, const wchar_t *dst, u32 *have)
+{
+  static char buf[32768];
+  DWORD r, w;
+  HANDLE in = CreateFileW(src, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING, 0, 0);
+  if (in == INVALID_HANDLE_VALUE) return;
+  HANDLE o = *have ? CreateFileW(dst, GENERIC_WRITE, 0, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0) : INVALID_HANDLE_VALUE;
+  if (o != INVALID_HANDLE_VALUE && (GetFileSize(o, 0) != *have || SetFilePointer(o, (LONG)*have, 0, 0) != *have || SetFilePointer(in, (LONG)*have, 0, 0) != *have)) {
+    CloseHandle(o); o = INVALID_HANDLE_VALUE;
+  }
+  if (o == INVALID_HANDLE_VALUE) { *have = 0; SetFilePointer(in, 0, 0, 0); o = CreateFileW(dst, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0); }
+  if (o != INVALID_HANDLE_VALUE) {
+    while (ReadFile(in, buf, sizeof buf, &r, 0) && r && WriteFile(o, buf, r, &w, 0)) { *have += w; to_disk(); if (w != r) break; }      /* log_sync() waits a second at most, and the program may be closing */
+    CloseHandle(o);
+  }
+  CloseHandle(in);
+}
+
+/* the owner's picture of the car: car.png or car.jpg in the stick's lysview folder is kept as data\car.png. Qt goes by what is in it, not by the name */
+volatile int car_photo;
+static u32 size_of(const wchar_t *path, u32 *points)   /* 0: not there. points: of a PNG, which Qt unpacks whole before it is made smaller; else 0 */
+{
+  u8 b[24];
+  DWORD got = 0;
+  HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
+  if (h == INVALID_HANDLE_VALUE) return 0;
+  u32 n = GetFileSize(h, 0);
+  if (points) {
+    *points = 0;
+    if (ReadFile(h, b, sizeof b, &got, 0) && got == sizeof b && !memcmp(b, "\x89PNG", 4)) {
+      u32 w = (u32)b[16] << 24 | (u32)b[17] << 16 | (u32)b[18] << 8 | b[19], tall = (u32)b[20] << 24 | (u32)b[21] << 16 | (u32)b[22] << 8 | b[23];
+      *points = w > 8192 || tall > 8192 ? ~0u : w * tall;
+    }
+  }
+  CloseHandle(h);
+  return n;
+}
+static void take_photo(const wchar_t *stick)
+{
+  static const wchar_t *const names[] = { L"car.png", L"car.jpg" };
+  static u32 refused;
+  wchar_t from[360], to[300], part[300];
+  wsprintfW(to, L"%scar.png", g_data); wsprintfW(part, L"%scar.new", g_data);
+  for (int i = 0; i < 2; i++) {
+    wsprintfW(from, L"\\%s\\lysview\\%s", stick, names[i]);
+    u32 points, n = size_of(from, &points), have = 0;
+    if (!n) continue;
+    if (n == refused || n == size_of(to, 0)) return;   /* this one is here already */
+    if (n > 8u << 20 || points > 4u << 20) { refused = n; LOG("[log] the picture of the car is too large: %u bytes, %u points", n, points); return; }
+    copy_path(from, part, &have);
+    LOG("[log] a picture of the car from the stick, %u of %u bytes", have, n);
+    if (have == n) { DeleteFileW(to); if (MoveFileW(part, to)) { car_photo++; return; } }
+    DeleteFileW(part);                                 /* the stick was pulled out, or there is no room: the old one stays */
+    if (size_of(from, 0) == n) refused = n;
+    return;
+  }
+}
+
+/* put the current log on any inserted stick that already has a \lysview folder (sticks mount as \UH..). The stick is often
+ * out while CarPlay runs; this runs on a timer, so a stick pushed in afterwards still gets the log. */
+void log_export(void)
+{
+  static int old_sent;
+  static u32 in_app, on_stick;                         /* bytes that are there already */
+  WIN32_FIND_DATAW e;
+  wchar_t p[360];
+  if (out == INVALID_HANDLE_VALUE) return;
+  /* mirror into the app folder so the on-device App Installer's copy-app-log (it copies <pkg>\app\) can retrieve them with no stick */
+  wsprintfW(p, L"%sapp\\log.txt", g_base); copy_path(file, p, &in_app);
+  HANDLE h = FindFirstFileW(L"\\UH*", &e);
+  if (h == INVALID_HANDLE_VALUE) return;
+  do {
+    if (!(e.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+    wsprintfW(p, L"\\%s\\lysview", e.cFileName);
+    if (GetFileAttributesW(p) == 0xFFFFFFFFu) continue;         /* not one of ours: leave it alone */
+    take_photo(e.cFileName);
+    wsprintfW(p, L"\\%s\\lysview\\log.txt", e.cFileName);
+    copy_path(file, p, &on_stick);
+    for (int i = 1; i <= RUNS && run > i && !old_sent; i++) {    /* the runs before too: the iPhone and the stick can share one socket, so the run that matters is often over */
+      wchar_t old[340];
+      u32 none = 0;
+      wsprintfW(old, L"%s\\view-%04d.log", g_out, run - i);
+      wsprintfW(p, L"\\%s\\lysview\\view.%d.log", e.cFileName, i);
+      copy_path(old, p, &none);
+    }
+    old_sent = 1;
+  } while (FindNextFileW(h, &e));
+  FindClose(h);
+}
+
 static DWORD log_thread(void *unused)
 {
+  int t = 0;
   (void)unused;
   touch_stack(6);
-  for (;; WaitForSingleObject(wake, 200)) to_disk();
+  for (;; WaitForSingleObject(wake, 200)) { to_disk(); if (++t >= 15) { t = 0; log_export(); } }      /* to the stick every ~3 s */
   return 0;
 }
 
@@ -116,7 +208,8 @@ void log_start(void)
     } while (FindNextFileW(h, &r));
     FindClose(h);
   }
-  last = last % 9999 + 1;
+  wsprintfW(file, L"%scar.png", g_data); car_photo = size_of(file, 0) != 0;
+  run = last = last % 9999 + 1;
   wsprintfW(file, L"%s\\view-%04d.log", g_out, last);
   out = CreateFileW(file, GENERIC_WRITE, FILE_SHARE_READ, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
   started = mem != 0;

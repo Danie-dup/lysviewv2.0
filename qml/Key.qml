@@ -7,7 +7,7 @@ Rectangle {
     property string label: ""
     property bool strong: false
     signal tapped()
-    height: 92; radius: 18
+    height: 92; radius: 32
     opacity: enabled ? 1 : 0.4
     color: strong ? (press.pressed ? T.primaryDown : T.primary) : (press.pressed ? T.line : T.card)
     Text { anchors.centerIn: parent; text: key.label; color: key.strong ? T.onPrimary : T.text; font.pixelSize: 32 }

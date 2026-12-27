@@ -79,6 +79,7 @@ static void describe(QIVIBuiltInSystemUI *ui, bool collapsed)
 
 static bool same(const char *a, const char *b) { while (*a && *a == *b) a++, b++; return *a == *b; }
 
+enum { SET_FROM = 20 };                                   /* the page's commands from here on are settings */
 enum { WEB_TOP = 100 };                                  /* where the page begins in the app: below qml/Browser.qml's address line */
 
 /* ---- the handshake --------------------------------------------------------------- */
@@ -142,7 +143,11 @@ public:
     if (!a || !a[1] || !a[2]) return;
     int what = *(int *)a[1], v = *(int *)a[2];
     if (what < WEB_CHAR) LOG("[view] button %d, %d", what, v);      /* not what is typed */
-    if (what == 1) carplay_resize();
+    if (what >= SET_FROM && what < SET_FROM + SETTINGS) {
+      settings_set(what - SET_FROM, v);
+      if (what - SET_FROM <= SET_RATE) carplay_resize();      /* the next connection of the iPhone is told */
+    }
+    else if (what == 1) carplay_resize();
     else if (what == 2) carplay_show(v);
     else if (what == 3) carplay_press();
     else if (what >= WEB_OPEN) {
@@ -238,6 +243,11 @@ private:
     const u16 *url = 0, *title = 0;
     unsigned text = web_text(&url, &title);
     if (text != web_words && url) { web_words = text; set_text("webUrl", url); set_text("webTitle", title); }
+    static int photo;
+    if (photo != car_photo) { photo = car_photo; set("photo", 0); set("photo", 1); }      /* 0 first, so that it is read again */
+    int chosen = 0;
+    for (int i = 0; i < SETTINGS; i++) chosen |= setting[i] << i;
+    set("chosen", chosen); set("rate", video_rate); set("took", video_took);
     set("car", carplay_link); set("size", carplay_size); set("live", carplay_live);
   }
 

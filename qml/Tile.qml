@@ -11,7 +11,7 @@ Rectangle {
     property bool wide: width > 250
     property bool still: false                    // nothing to tap
     signal tapped()
-    radius: 18
+    radius: 32
     opacity: enabled ? 1 : 0.4
     color: look === "primary" ? (press.pressed ? T.primaryDown : T.primary) : look === "light" ? (press.pressed ? T.lightDown : T.light) : press.pressed ? T.line : T.card
     Image {

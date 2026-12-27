@@ -15,7 +15,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
-STORIES = ["show", "small", "menu", "jam", "silent", "nothing", "gone", "stale", "other", "closed", "refused", "back", "busy", "leave", "own", "faster", "clock", "swipes", "broken", "early", "again", "web", "nosite", "replug", "handed", "nolist"]
+STORIES = ["show", "small", "menu", "jam", "silent", "nothing", "gone", "stale", "other", "closed", "refused", "back", "busy", "chosen", "leave", "own", "faster", "clock", "swipes", "broken", "early", "again", "web", "nosite", "replug", "handed", "nolist"]
 STORIES += [s + "@3.0" for s in STORIES] + ["soft@3.0", "hurt@3.0", "lag@3.0", "late@3.0", "slow", "slow@3.0", "race", "race@3.0", "race2@3.0", "quick", "quick@3.0", "steady@3.0"]              # the same with the other known unit, and its own: no decoder library
 if len(sys.argv) < 2 or sys.argv[1] not in STORIES:
     with ThreadPoolExecutor(min(len(STORIES), os.cpu_count() or 1)) as pool:       # each story is a program of its own
@@ -179,10 +179,11 @@ def call(fn, *args):
 
 # ---- the stand-ins ----
 files, events, next_handle, locks, last_error, held, soon_done = {}, {}, 100, {}, 0, [], []
+wrote = {}                                             # bytes into each file
 props, links, timers, drawn, updates, tiles = {}, {}, {}, {}, 0, []
 layout = (0, 0, 0, 0, 0, 0, 0)
 running, free_mb = ["nk.exe", "QtArbiter.exe", "DiPO.exe", EXE], 2000
-MAY_WRITE = re.compile(r"\\HDD3\\Qt\\0x000000B9\\data", re.I)
+MAY_WRITE = re.compile(r"\\HDD3\\Qt\\0x000000B9\\(data|app\\log\.txt)|\\UH2\\lysview\\", re.I)
 
 
 class Browser:
@@ -245,6 +246,7 @@ def on_call(_uc, at, _size, _):
     if n == "LeaveCriticalSection":
         o = locks[arg(0)]; assert o[0] is current
         locks[arg(0)] = (current, o[1] - 1) if o[1] > 1 else None; return
+    if n == "WriteFile": wrote[files[arg(0)].name] = wrote.get(files[arg(0)].name, 0) + arg(2)
     if n == "GetTickCount": r = int(now + GPU.lost)
     elif n == "LocalAlloc": r = alloc(arg(1))
     elif n == "LocalFree": spare.setdefault(sizes.pop(arg(0)), []).append(arg(0))
@@ -335,6 +337,7 @@ def on_call(_uc, at, _size, _):
     elif n == "LoadLibraryW": r = 0 if REAL and wstr(arg(0)) == "libomxr_core.dll" else handle(wstr(arg(0)))
     elif n == "GetProcAddressW": r = stub(wstr(arg(1)))
     elif n == "CeGetTotalProcessors": r = 4
+    elif n == "CeGetIdleTimeEx": assert 1 <= arg(0) <= 4; w32(arg(1), int(now) * arg(0) // 5); r = 1
     elif n == "GetCurrentProcessorNumber":            # asked once for each picture that the program has decoded itself
         if STORY == "lag": return pause("Sleep", now + Decoder.takes)
     elif n == "CeGetProcessAffinity": w32(arg(1), 1); r = 1
@@ -834,6 +837,9 @@ def soft():
     check("the car allowed the phone to take the screen once, and that was enough", Car.relaxed == 1, Car.relaxed)
     Car.unplug(); advance(1500); shown.clear(); Car.connect()
     check("the next iPhone is allowed too", until(lambda: len(shown) == len(WANT), 6000) and Car.relaxed == 2, (len(shown), Car.relaxed))
+    place(3); advance(1500); shown.clear(); press(25, 1); place(4)
+    check("with a third processor it is the same picture", until(lambda: len(shown) == len(WANT), 6000) and shown == WANT, len(shown))
+    check("and what else runs goes first", re.findall(r"(\d) pictures at a time, priority (\d+)", the_log())[-2:] == [("2", "251"), ("3", "252")], re.findall(r".* pictures at a time.*", the_log()))
 
 
 def hurt():
@@ -846,6 +852,7 @@ def lag():
     connected(); live(); advance(20000)
     asked = len(Car.asked_phone)
     check("the processor is too slow: it begins anew each time, and is not given up", props["live"] in (1, 2) and 1 < asked < 6 and len(shown) > 240, (asked, len(shown), props))
+    check("the log says how much of each processor is left", "idle 19% 39% 60% 80%" in the_log(), re.findall("processors used.*", the_log()))
     check("what is left of the old stream is not taken for the new one", "the stream has ended" not in the_log())
 
 
@@ -911,6 +918,22 @@ def small():
     Car.unplug(); advance(1500)
     check("the iPhone is pulled out: now the size is set", now_is("car", "size", "live") == (1, 2, 0) and picture_size() == Car.OURS and Decoder.freed == 1 and Car.says == [3], (props, Car.says))
     Car.connect(); check("and comes back with the full size, shown at once", until(lambda: props["pictureHeight"] == 856, 6000) and drawn["at"] == place_of(10, 56, 748, 856), props)
+
+
+def chosen():
+    kept = lambda: open(real(HOME + "data\\settings")).read()
+    connected(); check("what is chosen is told to the page", props["chosen"] == 0b01100, props)
+    press(20, 1); advance(500); check("three points for two: kept, and for the next connection of the iPhone", until(lambda: told() == (1122, 1284, 134, 153), 2000) and kept() == "101100" and picture_size() == Car.OURS and props["chosen"] == 0b01101, (told(), kept(), props))
+    Car.put(Car.CLIENT + 0x160, *Car.UNIT); live(); advance(1000)      # as when the app was closed and opened again
+    check("an iPhone that is connected keeps the size it has, whatever is chosen", picture_size() == Car.OURS and told() == (1122, 1284, 134, 153), (picture_size(), told()))
+    press(2, 0); advance(500); Car.unplug(); advance(1500); Car.connect()
+    check("the iPhone gets it", until(lambda: now_is("car", "size") == (2, 2), 4000) and Car.size == (1122, 1284) and picture_size() == (1122, 1284, 134, 153, 8, 30), (Car.size, picture_size(), props))
+    live(); advance(1500)
+    check("its picture is drawn smaller, over the same place", drawn["at"] == place_of(10, 56, 748, 856) and Decoder.ports[1][12:14] == [1136, 1296] and GPU.size[11][1] == 1284 and 1122 <= GPU.size[11][0] <= 1152, (drawn, Decoder.ports, GPU.size))
+    check("and touches are taken there", struct.unpack_from("<4I", Car.mem, Car.INPUT + 0xC) == (10, 56, 748, 856))
+    press(20, 0); press(21, 1); check("back, and 60 a second", until(lambda: told() == Car.OURS[:4], 2000) and kept() == "011100" and picture_size()[0] == 1122, (told(), kept(), picture_size()))
+    press(2, 0); Car.unplug(); advance(1500); check("without an iPhone the settings follow", picture_size() == Car.OURS[:5] + (60,), picture_size())
+    press(23, 0); Car.connect(); advance(1500); GPU.of.clear(); live(); advance(1500); check("the plain way only", set(GPU.of) == {11, 12} and kept() == "011000", (GPU.of, kept()))
 
 
 def menu():
@@ -1076,7 +1099,20 @@ def early():
 
 
 def again():
+    os.makedirs(real("\\UH2\\lysview")); put(HOME + "data\\out\\view-0008.log", b"the run before"); put(HOME + "data\\out\\view-0006.log", b"long ago")
     put(HOME + "data\\full-try"); start(); advance(4000)
+    on_stick = {f: open(real("\\UH2\\lysview\\" + f), "rb").read() for f in os.listdir(real("\\UH2\\lysview"))}
+    check("a stick with a lysview folder gets this log and those of the runs before", sorted(on_stick) == ["log.txt", "view.1.log", "view.3.log"] and (on_stick["view.1.log"], on_stick["view.3.log"]) == (b"the run before", b"long ago") and b"[view]" in on_stick["log.txt"], on_stick.keys())
+    press(2, 0); advance(20000); at = real("\\UH2\\lysview\\log.txt"), real(HOME + "app\\log.txt")
+    texts = [open(f, "rb").read() for f in at]
+    check("both copies of the log grow by what is new, and nothing is written twice", all(len(t) > len(on_stick["log.txt"]) and t.decode("latin-1") in the_log() and wrote[f] == len(t) for f, t in zip(at, texts)), [(len(t), wrote.get(f)) for f, t in zip(at, texts)])
+    os.remove(at[0]); advance(4000); check("a stick that has lost it gets all of it again", len(open(at[0], "rb").read()) >= len(texts[0]))
+    check("no picture of the car yet", not props.get("photo"), props)
+    put("\\UH2\\lysview\\car.jpg", b"a picture"); advance(4000); mine = real(HOME + "data\\car.png")
+    check("one on the stick is taken, and the page told", props.get("photo") == 1 and open(mine, "rb").read() == b"a picture" and wrote[mine.replace(".png", ".new")] == 9, (props, wrote))
+    advance(8000); check("once", wrote[mine.replace(".png", ".new")] == 9); put("\\UH2\\lysview\\car.png", b"another picture"); advance(4000); check("a new one takes its place", open(mine, "rb").read() == b"another picture")
+    put("\\UH2\\lysview\\car.png", b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR" + struct.pack(">2I", 8000, 8000) + b"flat"); advance(8000); check("one that takes too much memory to open does not", open(mine, "rb").read() == b"another picture" and the_log().count("is too large") == 1)
+    put("\\UH2\\lysview\\car.png", b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR" + struct.pack(">2I", 1290, 2796) + b"a screenshot"); advance(4000); check("a screenshot of an iPhone does, and nothing else is left", open(mine, "rb").read().endswith(b"a screenshot") and not os.path.exists(real(HOME + "data\\car.new")))
     check("the unit went down within a minute of the last start: the size is left alone", not Car.written and props["size"] == 0, Car.written)
     check("but only this once", not os.path.exists(real(HOME + "data\\full-try")))
     press(1, 1); advance(600); check("and a tap sets it", picture_size() == Car.OURS)

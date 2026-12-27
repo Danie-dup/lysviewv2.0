@@ -236,26 +236,51 @@ static u32 told_first(u32 client)
   return client ? word(client + unit->told) : 0;
 }
 
+/* Only looked at, for the log. A 3.0's DipoClient.dll can ask the phone for a key picture (dipo_command_force_keyframe), which would be quicker than
+ * beginning anew, but does so by itself only at the start of a stream. How that goes says whether we could have it done later:
+ * the client (at 0x5A0D4 in the library) +4 the session, +0x334 its screen, +0x100 the stream: +0x10 the settings that wait for a key picture,
+ * +0x18 a byte: they have gone out, +0x19: the phone was asked. Client +0x60: the last settings. */
+static void watch_stream(u32 ms)
+{
+  static u32 was[4], lines;
+  static int over = 1;
+  if (!unit->dll) return;
+  if (ms > 10000) { over = 1; return; }
+  if (over) { over = 0; lines = 0; memset(was, 0xFF, sizeof was); }
+  u32 code = word(unit->dll), client = code ? word(code + 0x1EA90) : 0, session = client ? word(client + 4) : 0, screen = session ? word(session + 0x334) : 0, at = screen ? word(screen + 0x100) : 0, s[3];
+  if (!at || !peek(at + 0x10, s, sizeof s)) return;
+  const u32 is_now[4] = { at, s[0], s[2] & 0xFFFF, word(client + 0x60) };
+  if (memcmp(is_now, was, sizeof was) && lines++ < 40)
+    LOG("[stream] after %u ms: %x, waiting settings %x (%u bytes), sent %u, asked %u; the last settings %x", ms, at, s[0], s[1], s[2] & 255, s[2] >> 8 & 255, is_now[3]);
+  memcpy(was, is_now, sizeof was);
+}
+
 /* ---- what is going on in DiPO.exe ---- */
 static struct { u32 settings, told, screen, input, session, status, owner, stream; } is;
-static const u32 unit_size[6] = { 748, 480, 134, 86, 8, 60 }, our_size[6] = { FULL_W, FULL_H, 134, 153, 8, 30 };      /* 748 pixels are 134 mm */
+static const u32 unit_size[6] = { 748, 480, 134, 86, 8, 60 };      /* 748 pixels are 134 mm */
+/* With 1.5 times the points on the same millimetres the iPhone draws all of it with 3 points for 2, at the same size. The picture is made smaller again when it is drawn. */
+enum { SHARP_W = FULL_W * 3 / 2, SHARP_H = FULL_H * 3 / 2 };
+static const u32 our_sizes[4][6] = { { FULL_W, FULL_H, 134, 153, 8, 30 }, { SHARP_W, SHARP_H, 134, 153, 8, 30 }, { FULL_W, FULL_H, 134, 153, 8, 60 }, { SHARP_W, SHARP_H, 134, 153, 8, 60 } };
+static h264_sps stream_is;                             /* what the phone sends; 0 x 0: nothing yet */
+static const u32 *our_size(void) { return our_sizes[(setting[SET_SHARP] != 0) + 2 * (setting[SET_RATE] != 0)]; }
+
 
 /* The first iPhone after the unit's start is told the size in the settings, which is then noted down for all that follow. From then on the
  * settings only scale touches, so they have to be what the connected iPhone has. */
 static int size_in(const u32 *v, int n)                /* 1: ours, 0: the unit's, -1: neither */
 {
-  return !memcmp(v, our_size, 4u * (u32)n) ? 1 : !memcmp(v, unit_size, 4u * (u32)n) ? 0 : -1;
+  for (int i = 0; i < 4; i++) if (!memcmp(v, our_sizes[i], 4u * (u32)n)) return 1;      /* also as it was chosen before */
+  return !memcmp(v, unit_size, 4u * (u32)n) ? 0 : -1;
 }
-static int set_settings(int ours)
+static int set_settings(const u32 *to)
 {
-  const u32 *to = ours ? our_size : unit_size;
   LOG("[car] picture size in the settings: %ux%u", to[0], to[1]);
   log_sync();
-  return poke(is.settings, to, sizeof our_size);
+  return poke(is.settings, to, sizeof unit_size);
 }
 static int set_told(int ours)
 {
-  const u32 *to = ours ? our_size : unit_size;
+  const u32 *to = ours ? our_size() : unit_size;
   LOG("[car] the next iPhone is told %ux%u", to[0], to[1]);
   log_sync();
   return poke(is.told + 0x18, to, 16) && poke_word(is.told + 0x10, to[5]);
@@ -273,12 +298,14 @@ static int sizes(void)                                 /* does what the page has
     return -1;
   }
   if (wish) {
-    if (is.told && next != (wish > 0) && !set_told(wish > 0)) return -1;
-    if (is.told || is.session <= 1) new_size = 0;      /* or the first iPhone is just connecting: once more when it is noted down */
+    if (is.told || is.session <= 1) new_size = 0;      /* or the first iPhone is just connecting: once more when it is noted down. Before our_size() is looked at, as another tap may come */
+    if (is.told && (next != (wish > 0) || (next && (memcmp(t, our_size(), sizeof t) || word(is.told + 0x10) != our_size()[5]))) && !set_told(wish > 0)) return -1;
     next = wish > 0;
   }
   int to = alone ? next : carplay_w != FULL_W ? has : carplay_h == FULL_H ? 1 : carplay_h == (int)unit_size[1] ? 0 : has;
-  if (to != has && !set_settings(to)) return -1;
+  /* a connected iPhone has the size it was told, whatever has been chosen since: its picture says which */
+  const u32 *fits = !to ? unit_size : alone ? our_size() : stream_is.width ? our_sizes[(stream_is.width > FULL_W) + 2 * (has && v[5] == 60)] : has ? v : our_size();
+  if (memcmp(v, fits, sizeof v) && !set_settings(fits)) return -1;
   return to ? next ? 2 : 3 : next ? 1 : 0;
 }
 
@@ -413,7 +440,6 @@ static u32 first_seen, got_before, got_moved;
 static int begun, need_key, lost;
 static struct { u32 pictures, bytes, keys, most, freed; } count;
 static u32 came;                                       /* when the last picture did */
-static h264_sps stream_is;
 
 /* The unit's player is set up for 748 x 480 and its decoder fails with anything larger. So larger pictures are taken out before it sees them,
  * and it goes on waiting for its first one, as it does while nothing moves on the phone. Of the threads that wait for the ring's event only the
@@ -498,12 +524,13 @@ static void show_picture(u32 n, u32 now)
     h264_sps s;
     char h[200];
     LOG("[ring] settings in %u bytes, units %x: %s", n, i.types, hex_text(h, sizeof h, i.sps, i.sps_bytes, 40));
-    if (!h264_read_sps(&s, i.sps, i.sps_bytes) || s.width > FULL_W || s.height > FULL_H) { LOGE("[ring] a picture of %dx%d cannot be shown", s.width, s.height); return; }
+    if (!h264_read_sps(&s, i.sps, i.sps_bytes) || s.width > SHARP_W || s.height > SHARP_H) { LOGE("[ring] a picture of %dx%d cannot be shown", s.width, s.height); return; }
     if (s.width != stream_is.width || s.height != stream_is.height || !carplay_w) {
       stream_is = s;
       LOG("[ring] the phone sends %dx%d, profile %d, level %d", s.width, s.height, s.profile, s.level);
       video_start((s.width + 15) & ~15, (s.height + 15) & ~15, 0, 0, s.width, s.height);      /* whole blocks, of which the last ones are cut off */
-      carplay_x = FULL_X + (FULL_W - s.width) / 2; carplay_y = FULL_Y + (FULL_H - s.height) / 2; carplay_h = s.height; carplay_w = s.width;
+      int fine = s.width > FULL_W || s.height > FULL_H, w = fine ? s.width * 2 / 3 : s.width, h = fine ? s.height * 2 / 3 : s.height;
+      carplay_x = FULL_X + (FULL_W - w) / 2; carplay_y = FULL_Y + (FULL_H - h) / 2; carplay_h = h; carplay_w = w;
     }
     need_key = 0;
   }
@@ -603,7 +630,7 @@ static DWORD worker(void *unused)
     u32 now = GetTickCount();
     if (trying && (ending || (int)(now - trying) > SETTLE_MS)) { trying = 0; DeleteFileW(kept(L"full-try")); }
     if (ending) {                                      /* the unit's own CarPlay page comes next, perhaps: it needs the unit's size */
-      if (ready && carplay_size && look()) { if (is.told) set_told(0); set_settings(0); log_sync(); }
+      if (ready && carplay_size && look()) { if (is.told) set_told(0); set_settings(unit_size); log_sync(); }
       if (state) end_live(LIVE_NO);                    /* before the program may end: a call to DiPO.exe that is left half done stops it for good */
       ending = 2;
       return 0;
@@ -658,6 +685,7 @@ static DWORD worker(void *unused)
     if (is.status == SAID_CAMERA || is.status == SAID_CALL) changed = now;      /* half a second after it ends */
     read_ring(now);
     if (!taken) continue;
+    if (looked == now) watch_stream(now - since);
 
     if (video_pictures != decoded) { decoded = video_pictures; decoded_at = now; given = count.pictures; carplay_live = LIVE_YES; if (now - since > (unit->dll ? 5000u : 20000u)) tries = 0; }      /* a 3.0 may be too slow for a while, and is not given up for that */
     if (carplay_w) {

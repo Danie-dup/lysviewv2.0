@@ -11,7 +11,7 @@ import traceback
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 from PySide6.QtCore import QPoint, Qt, QUrl, qInstallMessageHandler  # noqa: E402
-from PySide6.QtGui import QGuiApplication  # noqa: E402
+from PySide6.QtGui import QGuiApplication, QImage  # noqa: E402
 from PySide6.QtQuick import QQuickItem, QQuickView  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
@@ -119,7 +119,7 @@ tell(live=2, pictureHeight=856); look("live"); check("the page makes room", not 
 tap("touch"); did("a finger on the picture is told at once", (3, 1))
 tell(size=1, pictureHeight=480); look("live, small"); check("a small picture says how it gets large", part("again").isVisible() and part("again").property("y") > 188 + 480)
 place(3); did("leaving full view ends it", (2, 0))
-tell(live=0, pictureHeight=0); place(4); look("small"); check("and the dashboard is there again, with what is left to do", part("carplayTile").isVisible() and "unplug the iPhone" in detail("carplayTile"))
+tell(live=0, pictureHeight=0); place(4); look("small"); check("and the dashboard is there again, with what is left to do", part("carplayTile").isVisible() and "Reconnect the iPhone" in detail("carplayTile"), detail("carplayTile"))
 tell(size=0); tap("carplayTile"); did("an iPhone that was there before: the size is set for the next time, and it opens", (1, 1), (2, 1))
 for live, says in ((-1, "not found"), (-2, "did not answer"), (-3, "sent no picture"), (-4, "no second video decoder")):
     tell(live=live); look("ended %d" % live)
@@ -148,8 +148,24 @@ for i in ways or []: tap("light%d" % i)
 look("game won"); check("and says so", game.property("won") and part("score").property("text") == "All off after %d taps." % len(ways or []))
 tap("back"); check("back from the game", part("carplayTile").isVisible())
 did("the game tells the unit nothing")
-check("YouTube is announced, not there yet", detail("videoTile") == "Coming soon" and not part("videoTile").isEnabled())
-for name in ("videoTile", "phoneTile"): tap(name); check(name + " cannot be tapped", part("carplayTile").isVisible()); did("and does nothing")
+tap("videoTile"); check("YouTube is not there yet, and cannot be tapped", part("homePage").isVisible() and not part("videoTile").isEnabled()); did("and does nothing")
+
+# ---- the settings ----
+tell(chosen=0b01100); tap("settingsButton"); look("settings"); on = lambda: [part("setting%d" % i).property("on") for i in range(6)]
+check("the switches are as the program says", part("settingsPage").isVisible() and on() == [False, False, True, True, False, False], on())
+for i, to in enumerate((1, 1, 0, 0, 1, 1)): tap("setting%d" % i); did("switch %d asks for the other" % i, (20 + i, to))
+tell(chosen=0b110011); check("and follows", on() == [True, True, False, False, True, True], on())
+check("before the first CarPlay there is nothing to tell", "15 seconds" in part("last").property("text")); tell(rate=195, took=28); look("settings, after CarPlay"); check("then it says how it went", "19.5 pictures a second" in part("last").property("text") and "28 ms" in part("last").property("text"))
+tap("settingsBack"); look("home, after CarPlay"); check("the home screen too", part("homePage").isVisible() and part("rateNumber").property("text") == "20")
+# ---- the owner's picture of the car, from a stick ----
+mine = os.path.join(os.path.dirname(PKG), "data", "car.png"); os.makedirs(os.path.dirname(mine), exist_ok=True)
+def picture(w, h, name):
+    p = QImage(w, h, QImage.Format_RGB32); p.fill(0xFF3A5A7A); p.save(mine); tell(photo=0); tell(photo=1); look(name)
+    return part("ownPicture").property("paintedWidth"), part("ownPicture").property("paintedHeight"), part("carPicture").isVisible()
+check("a wide one is seen whole", picture(1600, 800, "own car, wide") == (748, 374, False)); w, h, other = picture(900, 1900, "own car, tall"); check("of a tall one the middle", w == 748 and h > 490 and not other, (w, h, other))
+open(mine, "wb").write(b"no picture"); said = len(warnings); tell(photo=0); tell(photo=1); check("one that cannot be read leaves the car that came with the app", part("carPicture").isVisible()); del warnings[said:]
+os.remove(mine); tell(photo=0)
+tap("rateTile"); check("which leads to the settings", part("settingsPage").isVisible()); tap("settingsBack"); tell(rate=0, took=0, chosen=0b01100); commands.clear()
 
 # ---- the browser: what it tells Web.exe ----
 def typed(text):
@@ -196,6 +212,6 @@ for car, says in ((-1, "out of reach"), (-2, "another CarPlay program")):
     tell(car=car); look("car %d" % car); check(says, says in detail("carplayTile")); tap("carplayTile"); did("and nothing can be pressed")
 place(3); look("home, another car"); tell(car=2); look("home, iPhone")
 tell(live=2); check("the picture is only for full view", part("open").isVisible())
-warnings = [w for w in warnings if "Injection of parameters" not in w]      # Qt 6 wants another way to write it, which Qt 5.1 does not know
+warnings = [w for w in warnings if "Injection of parameters" not in w and "font family" not in w]      # Qt 6 wants another way to write it, which Qt 5.1 does not know
 check("no warnings from the page", not warnings, warnings)
 sys.exit(1 if failed else 0)

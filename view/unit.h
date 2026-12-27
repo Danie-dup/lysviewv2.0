@@ -11,6 +11,8 @@ enum { LOG_ERROR, LOG_INFO, LOG_DETAIL };
 void log_start(void);                                  /* data\out\view-NNNN.log */
 void log_run(void);                                    /* the thread that writes it */
 void log_sync(void);                                   /* waits until everything is on the disk: before a step that may end badly */
+extern volatile int car_photo;                         /* goes up when there is a new data\\car.png, the owner's picture of the car */
+void log_export(void);                                 /* copy the log to \UH*\lysview\log.txt on any stick that has a lysview folder */
 void log_line(int level, const char *f, ...);          /* from any thread, never waits for the disk */
 #define LOGE(...) log_line(LOG_ERROR, __VA_ARGS__)
 #define LOG(...) log_line(LOG_INFO, __VA_ARGS__)
@@ -30,6 +32,14 @@ HANDLE dll_load(const char *name);
 extern void *(*copy_fast)(void *, const void *, size_t);    /* the unit's own memcpy */
 void touch_stack(int pages);                           /* before a function with large frames runs on a thread */
 
+/* ---- settings.c: what the page lets one choose, kept in data\\settings ---- */
+enum { SET_SHARP, SET_RATE, SET_CORES, SET_DRAWING, SET_FIRST, SET_THIRD, SETTINGS };
+/* SHARP 1: the iPhone draws 1.5 times as fine; RATE 1: 60 pictures a second are asked for, not 30; CORES 1: two pictures are decoded at a time;
+ * DRAWING 1: the quickest way to hand a picture to OpenGL is looked for, 0: the plain one; FIRST 1: the picture goes before other programs;
+ * THIRD 1: with CORES, three pictures are decoded at a time. A new one goes to the end: what is kept is in this order */
+extern volatile int setting[SETTINGS];
+void settings_load(void);
+void settings_set(int which, int to);
 /* ---- carplay.c ---- */
 enum { FULL_X = 10, FULL_Y = 56, FULL_W = 748, FULL_H = 856 };       /* the place an app gets in full view */
 enum { LINK_OTHER = -2, LINK_CLOSED, LINK_NONE, LINK_READY, LINK_PHONE };
@@ -54,6 +64,7 @@ void video_start(int width, int height, int crop_x, int crop_y, int crop_w, int 
 void video_push(const u8 *p, u32 n, u32 ts, int config);
 int video_room(void);                                  /* how many more video_push takes now */
 void video_stop(void);
+extern volatile int video_rate, video_took;            /* of the last 300: pictures in ten seconds, ms from in to out (0: the unit's decoder does it) */
 /* the newest picture; 0: none. Drawing thread only; it stays valid until the next call. */
 typedef struct { const u8 *y, *u, *v; int row, uv_row, w, h, fresh; } video_picture;      /* row, uv_row: bytes in a row, perhaps more than are seen. v 0: u has pairs of both */
 int video_take(video_picture *p);

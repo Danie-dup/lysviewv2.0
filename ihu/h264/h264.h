@@ -1,5 +1,5 @@
-/* h264.h - the H.264 decoder of Lysview: FFmpeg's, from third_party/ffmpeg, run through the layer in h264.c. Two workers decode two
- * pictures at once. view/video.c and tests/h264_main.c are its users. */
+/* h264.h - the H.264 decoder of Lysview: FFmpeg's, from third_party/ffmpeg, run through the layer in h264.c. Two or three workers
+ * decode as many pictures at once. view/video.c and tests/h264_main.c are its users. */
 #pragma once
 #include <stddef.h>
 #define H264_ROOM (32u << 20)        /* the most memory there may be at once */
@@ -7,7 +7,7 @@
 #define H264_HIGHEST 1920
 #define H264_PADDING 64              /* zero bytes behind the NAL units given */
 #define H264_STACK (256 * 1024)      /* stack of each worker */
-#define H264_WORKERS 2
+#define H264_WORKERS 3
 #ifdef __cplusplus
 extern "C" {
 #endif

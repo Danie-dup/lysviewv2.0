@@ -5,7 +5,7 @@
  *
  * An IHU 3.0 has no such library, and its one decoder is the unit's own player's. There FFmpeg's decoder does it on the processor:
  *
- *   carplay.c -> queue -> [decoder thread] -> one or two threads that decode -> the drawing thread, straight from the decoder's memory
+ *   carplay.c -> queue -> [decoder thread]: h264_decode, copy -> one of four pictures -> the drawing thread
  *
  * The parameter numbers and structures were read out of the unit's DLLs. Structures are arrays of 32-bit words here. */
 #include "unit.h"
@@ -37,7 +37,7 @@ static volatile int asked, wanted;                     /* asked: counts video_st
 static lock lk;
 static HANDLE work, room, state_event, filled_event;
 volatile unsigned video_pictures;
-volatile int video_failed, video_broken;
+volatile int video_failed, video_broken, video_rate, video_took;
 
 /* ---- the queue from carplay.c ---- */
 #define SLOTS 24
@@ -52,6 +52,7 @@ static u32 picture_room;
 /* ---- of the decoder on the processor ---- */
 static u32 cores = 1, core_seen;                       /* core_seen: a bit for each that has decoded a picture */
 static DWORD (*which_core)(void);
+static BOOL (*idle_time)(DWORD, DWORD *);               /* ms that a processor had nothing to do; the first is 1 */
 static u32 pictures_in, key_in, key_out;               /* numbers of pictures: the last one, the last key picture that went in, and that came out */
 static volatile u32 failed;                            /* the last one that is broken. Nothing is shown from it on until the next key picture */
 
@@ -166,9 +167,9 @@ static int open_decoder(int w, int h)
   if (soft) {
     fed = fed_bytes = ready_told = 0;
     failed = key_in = key_out = pictures_in;           /* it begins with a key picture */
-    int n = cores > 1 ? 2 : 1;
+    int n = cores < 2 || !setting[SET_CORES] ? 1 : cores > 3 && setting[SET_THIRD] ? 3 : 2;
     if (!h264_open(n) && !h264_open(n = 1)) { LOGE("[video] the decoder cannot be opened"); return 0; }
-    int priority = cores <= 2 ? 252 : 251;            /* with two processors all else would wait for them */
+    int priority = n + 1 >= (int)cores ? 252 : setting[SET_FIRST] ? 250 : 251;      /* with one processor left or none, all else would wait for them */
     for (int k = 0; k < n; k++) if (!thread_priority(worker_is[k], priority)) LOGE("[video] priority %d is refused, error %u", priority, GetLastError());
     LOG("[video] the decoder on the processor runs, %d pictures at a time, priority %d", n, priority);
     return 1;
@@ -353,9 +354,9 @@ static void ready(int to, u32 w, u32 h, u32 row)
   video_pictures++;
 }
 
-/* ---- on the processor: ihu/h264 decodes two pictures at a time, each on a thread of its own ---- */
+/* ---- on the processor: ihu/h264 decodes two or three pictures at a time, each on a thread of its own ---- */
 static u32 since[8];                                   /* when each went in */
-static u32 waited, held_up;                            /* ms that pictures waited because both threads were at work, and how many did */
+static u32 waited, held_up;                            /* ms that pictures waited because all threads were at work, and how many did */
 
 void *h264_event(void) { return CreateEventW(0, 0, 0, 0); }
 void h264_set(void *event) { SetEvent(event); }
@@ -366,7 +367,7 @@ static DWORD one_worker(void *k) { touch_stack(16); work_of((int)k); return 0; }
 int h264_thread(void (*fn)(int), int k)                /* drawing goes first where there are not enough processors for all */
 {
   work_of = fn;
-  return (worker_is[k] = thread_start(k ? "decoding 2" : "decoding 1", one_worker, (void *)k, H264_STACK, 251)) != 0;
+  return (worker_is[k] = thread_start(k == 2 ? "decoding 3" : k ? "decoding 2" : "decoding 1", one_worker, (void *)k, H264_STACK, 251)) != 0;
 }
 
 static void look_for_cores(void)
@@ -376,11 +377,14 @@ static void look_for_cores(void)
   BOOL (*bound)(HANDLE, DWORD *) = (void *)GetProcAddressW(dll, L"CeGetProcessAffinity"), (*bind)(HANDLE, DWORD) = (void *)GetProcAddressW(dll, L"CeSetProcessAffinity");
   DWORD to = 0;
   which_core = (void *)GetProcAddressW(dll, L"GetCurrentProcessorNumber");
+  idle_time = (void *)GetProcAddressW(dll, L"CeGetIdleTimeEx");
   cores = total ? total() : 2;                         /* unknown: two threads do no harm on one */
   int asked_it = bound && bound(me, &to);
   LOG("[video] processors: %u%s, this program is bound to %u (%s)", cores, total ? "" : " assumed", to, asked_it ? "0: to none" : "not known");
   if (asked_it && to && bind) LOG("[video] set free: %d", bind(me, 0));
 }
+
+static u32 idle_ms(u32 k) { DWORD v = 0; return idle_time && idle_time(k + 1, &v) ? v : ~0u; }      /* ~0: not known */
 
 /* The picture is drawn from where the decoder has put it. The rows are longer than the picture is wide */
 int h264_got(const h264_picture *p, unsigned tag, int k)
@@ -394,7 +398,7 @@ int h264_got(const h264_picture *p, unsigned tag, int k)
 
 void h264_out(int got, int whole, unsigned tag)
 {
-  static u32 sum, most, count, first;
+  static u32 sum, most, count, first, idle[4];
   u32 n = tag >> 2, t = GetTickCount();
   if (whole > 0 && got < 0) whole = -1;                /* not of the size that was expected */
   if (!(tag & 2)) return;                              /* settings alone: the decoder says that there is no picture in them */
@@ -425,12 +429,18 @@ void h264_out(int got, int whole, unsigned tag)
   static u32 last;
   if (t - last > 5000) sum = most = count = 0;         /* CarPlay was away */
   last = t;
-  if (!count) first = t;
+  if (!count) { first = t; for (u32 k = 0; k < 4; k++) idle[k] = idle_ms(k); }
   sum += took; count++;
   if (took > most) most = took;
   if (count == 300) {
-    LOG("[video] decoding on the processor: 300 pictures in %u ms, %u ms from in to out on average, %u at most; %u had to wait for a free thread, %u ms in all; processors used %x",
-        t - first, sum / 300, most, held_up, waited, core_seen);
+    char free[48] = "";
+    for (u32 k = 0, o = 0; k < 4 && k < cores; k++) {
+      u32 v = idle_ms(k);
+      o += (u32)(v == ~0u || idle[k] == ~0u || t == first ? fmt(free + o, (int)(sizeof free - o), " ?") : fmt(free + o, (int)(sizeof free - o), " %u%%", (v - idle[k]) * 100 / (t - first)));
+    }
+    LOG("[video] decoding on the processor: 300 pictures in %u ms, %u ms from in to out on average, %u at most; %u had to wait for a free thread, %u ms in all; processors used %x, idle%s",
+        t - first, sum / 300, most, held_up, waited, core_seen, free);
+    video_rate = t > first ? (int)(3000000u / (t - first)) : 0; video_took = (int)(sum / 300);
     sum = most = count = 0; held_up = waited = core_seen = 0;
   }
 }
@@ -458,10 +468,11 @@ static void keep(const omx_buffer *b)
 {
   const u32 *p = port[1];
   u32 row = p[14], rows = p[15] ? p[15] : p[13], w = (u32)now.cw, h = (u32)now.ch, t = GetTickCount(), need;
-  static u32 slow, most, sum, count, last;
+  static u32 slow, most, sum, count, first, last;
   int to;
   if (t - last > 5000) count = sum = most = slow = 0;      /* CarPlay was away */
   last = t;
+  if (!count) first = t;
   if (!row) row = (u32)((now.w + 31) & ~31);
   if (b->room && row * rows + row * h / 2 > b->room) { LOGE("[video] a picture smaller than it should be: %u bytes, row %u, rows %u", b->room, row, rows); return; }
   u32 to_row = (w + 3) & ~3u, n = (u32)now.x + to_row <= row ? to_row : w;      /* OpenGL wants whole words */
@@ -476,7 +487,7 @@ static void keep(const omx_buffer *b)
   if (t > most) most = t;
   sum += t;
   if (t > 15) slow++;
-  if (++count == 300) { LOGD("[video] taking a picture over: %u ms on average, %u at most, %u of 300 over 15 ms", sum / 300, most, slow); count = sum = most = slow = 0; }
+  if (++count == 300) { u32 all = GetTickCount() - first; video_rate = all ? (int)(3000000u / all) : 0; video_took = 0; LOGD("[video] taking a picture over: %u ms on average, %u at most, %u of 300 over 15 ms", sum / 300, most, slow); count = sum = most = slow = 0; }
 }
 
 static DWORD taker(void *unused)

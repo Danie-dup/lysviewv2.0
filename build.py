@@ -16,7 +16,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 
 import certifi
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "ihu"))
@@ -101,18 +101,18 @@ def glyph(name, colour="#ffffff"):
     if name == "web":
         ring(32, 32, 24, 4); d.ellipse([22 * k, 8 * k, 42 * k, 56 * k], outline=colour, width=4 * k); line((9, 32), (55, 32), w=4)
     elif name == "news":
-        box(8, 12, 56, 52, 6); box(14, 19, 32, 34, 2, clear)
-        for x0, x1, y in ((37, 50, 19), (37, 50, 28), (14, 50, 39)): box(x0, y, x1, y + 5, 2, clear)
+        box(7, 11, 57, 53, 7); box(11, 15, 53, 49, 4, clear); box(17, 21, 31, 34, 2)
+        for x0, x1, y in ((37, 47, 21), (37, 47, 30), (17, 47, 40)): box(x0, y, x1, y + 4, 2)
     elif name == "wiki":
         line((8, 17), (20, 50), (31, 24), w=5); line((29, 17), (43, 50), (56, 17), w=5)
     elif name == "video":
-        box(6, 14, 58, 50, 12); shape((26, 22), (26, 42), (43, 32), c=clear)
+        box(6, 13, 58, 51, 12); box(10, 17, 54, 47, 9, clear); shape((27, 24), (27, 40), (41, 32))
     elif name == "game":
         for i in range(9): box(10 + i % 3 * 16, 10 + i // 3 * 16, 22 + i % 3 * 16, 22 + i // 3 * 16, 3, colour if i % 2 else (255, 255, 255, 90))
-    elif name in ("phone", "phone_dark"):
-        box(17, 5, 47, 59, 7); box(21, 12, 43, 48, 2, clear); dot(32, 53.5, 2.5, clear)
     elif name == "home":
         for x, y in ((9, 9), (35, 9), (9, 35), (35, 35)): box(x, y, x + 20, y + 20, 5)
+    elif name == "settings":
+        for y, x in ((22, 42), (42, 22)): line((7, y), (57, y), w=4); dot(x, y, 8, clear); ring(x, y, 8, 4)
     elif name == "sites":
         for y in (16, 32, 48): dot(13, y, 4); line((25, y), (53, y))
     elif name == "search":
@@ -128,7 +128,7 @@ def glyph(name, colour="#ffffff"):
     return pic.resize((64, 64), Image.LANCZOS)
 
 
-GLYPHS = ("web", "news", "wiki", "video", "game", "phone", "home", "sites", "search", "stop", "reload", "back", "up", "forward", "down")
+GLYPHS = ("web", "news", "wiki", "video", "game", "home", "settings", "sites", "search", "stop", "reload", "back", "up", "forward", "down")
 
 
 def curve(*points, steps=24):
@@ -163,6 +163,27 @@ def car():
             t = i * math.tau / 5
             d.line(big([(x, 94), (x + 17 * math.cos(t), 94 + 17 * math.sin(t))]), fill="#8c8c9a", width=3 * k)
     return pic.resize((w, h), Image.LANCZOS)
+
+
+def own_car():
+    """the picture on the home screen: private/car.png (or .jpg), the owner's own car, else a drawn one. 748 x 490"""
+    pic = Image.new("RGBA", (748, 490))
+    mine = sorted(glob.glob(os.path.join(HERE, "private", "car.*")))
+    if not mine:
+        side = car().resize((680, 268), Image.LANCZOS)
+        pic.paste(side, (34, 160), side)
+        return pic
+    photo = Image.open(mine[0]).convert("RGBA")
+    photo.thumbnail(pic.size, Image.LANCZOS)
+    if photo.width < 748 and photo.height < 490:
+        k = min(748 / photo.width, 490 / photo.height)
+        photo = photo.resize((round(photo.width * k), round(photo.height * k)), Image.LANCZOS)
+    if photo.getchannel("A").getextrema()[0] == 255:                   # with a background: its edges fade into the page
+        edge = Image.new("L", photo.size)
+        ImageDraw.Draw(edge).rectangle([-60, 24, photo.width + 60, photo.height - 25], fill=255)      # the sides go to the edge of the screen
+        photo.putalpha(edge.filter(ImageFilter.GaussianBlur(14)))
+    pic.paste(photo, ((748 - photo.width) // 2, 490 - photo.height), photo)
+    return pic
 
 
 def icon(side, share):
@@ -200,8 +221,7 @@ def package():
         icon(side, share).save(os.path.join(PKG, name + ".png"))
     for name in GLYPHS:
         glyph(name).save(os.path.join(PKG, "qml", name + ".png"))
-    glyph("phone_dark", "#131315").save(os.path.join(PKG, "qml", "phone_dark.png"))
-    car().save(os.path.join(PKG, "qml", "car.png"))
+    own_car().save(os.path.join(PKG, "qml", "car.png"))
     for exe in exes:
         shutil.copy(exe, PKG)
     shutil.copy(certifi.where(), os.path.join(PKG, "ca.pem"))      # Mozilla's list of who may vouch for a web site

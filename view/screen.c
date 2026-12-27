@@ -35,7 +35,7 @@ GL(X)
 static volatile int px, py, pw, ph, pweb;
 static int state;                                      /* 0 not set up, 1 ready, -1 it cannot be done */
 enum { WAYS = 3, ROUND = 20, ROUNDS = 18 };
-static unsigned programs[2][WAYS], *program, web_program, texture[3 * WAYS + 1];      /* programs: + 1 = the colours are two planes; textures: brightness and colour, or both colours, for each way; the last is the browser's */
+static unsigned programs[4][WAYS], *program, web_program, texture[3 * WAYS + 1];      /* programs: + 1 = the colours are two planes, + 2 = drawn smaller than it is; textures: brightness and colour, or both colours, for each way; the last is the browser's */
 static int web_w, web_h, last_kind = -1;
 static video_picture tex;                              /* what the textures are made for */
 volatile unsigned screen_drawn;
@@ -68,6 +68,7 @@ void screen_swapped(void)                              /* the window's buffers h
   if (!timing) return;
   timing = 0;
   u32 t = GetTickCount() - began;
+  if (!setting[SET_DRAWING]) return;                   /* nothing is compared */
   if (tried < ROUND * ROUNDS) {
     if (tried >= ROUND * ways && tried % ROUND && t < 200) add(&sum[way], t);      /* the first of a turn still waits for the way before; 200: something else held it up */
     if (++tried < ROUND * ROUNDS) { way = tried / ROUND % ways; return; }
@@ -99,17 +100,23 @@ static const char vertex_text[] =                      /* t: v, where the rows a
   "attribute highp vec2 p; uniform highp float share; varying highp vec2 v, t;"
   "void main() { v = vec2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5); t = vec2(v.x * share, v.y); gl_Position = vec4(p, 0.0, 1.0); }";
 
-/* PACKED: four points in one. The middle of a point of the window says exactly which of the four it is.
- * PLANAR: the colours are two planes. BT.601, 16 to 235 */
+/* PACKED: four points in one. The middle of a point of the window says exactly which of the four it is; where the picture is drawn smaller
+ * (SCALED), the brightness is mixed of the four points around. PLANAR: the colours are two planes. BT.601, 16 to 235 */
 static const char fragment_text[] =
-  "uniform sampler2D y; uniform sampler2D c; uniform sampler2D d; uniform highp vec2 size; varying highp vec2 v, t;\n"
+  "uniform sampler2D y; uniform sampler2D c; uniform sampler2D d; uniform highp vec2 size; uniform highp float row; varying highp vec2 v, t;\n"
   "#ifdef PACKED\n"
   "mediump float one(mediump vec4 four, highp float x) { return dot(four, vec4(equal(vec4(floor(x - 4.0 * floor(x * 0.25) + 0.5)), vec4(0.0, 1.0, 2.0, 3.0)))); }\n"
+  "mediump float at(highp vec2 q) { return one(texture2D(y, vec2((q.x + 0.5) / row, (q.y + 0.5) / size.y)).ORDER, q.x); }\n"
   "#endif\n"
   "void main() {\n"
   "#ifdef PACKED\n"
   "  highp float x = floor(v.x * size.x);\n"
+  "#ifdef SCALED\n"
+  "  highp vec2 q = v * size - 0.5, b = clamp(floor(q), vec2(0.0), size - 2.0); mediump vec2 f = q - b;\n"
+  "  mediump float l = mix(mix(at(b), at(b + vec2(1.0, 0.0)), f.x), mix(at(b + vec2(0.0, 1.0)), at(b + 1.0), f.x), f.y);\n"
+  "#else\n"
   "  mediump float l = one(texture2D(y, t).ORDER, x);\n"
+  "#endif\n"
   "#ifdef PLANAR\n"
   "  highp float k = floor(x * 0.5); mediump vec2 e = vec2(one(texture2D(c, t).ORDER, k), one(texture2D(d, t).ORDER, k));\n"
   "#else\n"
@@ -168,8 +175,8 @@ static int make_ways(int kind)                         /* 0: not even the plain 
 {
   program = programs[kind];
   for (int k = 0; k < WAYS && (program[k] || !k || program[0]); k++) {
-    const char *const text[] = { kind & 1 ? "#define PLANAR\n" : "", way_text[k], fragment_text };
-    if (!program[k]) program[k] = make(text, 3);
+    const char *const text[] = { kind & 1 ? "#define PLANAR\n" : "", kind & 2 ? "#define SCALED\n" : "", way_text[k], fragment_text };
+    if (!program[k]) program[k] = make(text, 4);
   }
   return program[0] != 0;
 }
@@ -251,7 +258,7 @@ void screen_draw(void)
       web_w = cw; web_h = ch;
       web_taken();
     } else {
-      int planes = p.v ? 3 : 2, kind = p.v != 0;
+      int planes = p.v ? 3 : 2, kind = (p.v != 0) + 2 * (p.w != w || p.h != h);
       if (kind != last_kind) {
         if (!make_ways(kind)) state = -1;
         last_kind = kind;
@@ -268,7 +275,7 @@ void screen_draw(void)
         tex = p;
       }
       for (int k = 1; k < ways; k++) if (!program[k]) { ways = k; way = 0; }
-      if (p.fresh) drawn_way = !(p.row & 3) && !(p.uv_row & 3) && way < ways ? way : 0;
+      if (p.fresh) drawn_way = setting[SET_DRAWING] && !(p.row & 3) && !(p.uv_row & 3) && way < ways ? way : 0;
       int send = p.fresh;
       for (; send && !(proven >> drawn_way & 1); drawn_way = 0) {     /* a way that is refused would seem to be the quickest */
         for (int i = 0; i < 16 && glGetError(); i++) ;      /* what was left by others is not this way's */
@@ -279,10 +286,11 @@ void screen_draw(void)
         ways = drawn_way; way = 0;
       }
       unsigned with = program[drawn_way];
-      float size[2] = { (float)p.w, (float)p.h }, share = (float)p.w / (float)p.row;
+      float size[2] = { (float)p.w, (float)p.h }, share = (float)p.w / (float)p.row, row = (float)p.row;
       glUseProgram(with);
       glUniform2fv(glGetUniformLocation(with, "size"), 1, size);
       glUniform1fv(glGetUniformLocation(with, "share"), 1, &share);
+      glUniform1fv(glGetUniformLocation(with, "row"), 1, &row);
       for (int c = planes; c--; ) hand_over(drawn_way, c, &p, send ? FILL : BIND);
     }
     handed = GetTickCount() - t - asked;

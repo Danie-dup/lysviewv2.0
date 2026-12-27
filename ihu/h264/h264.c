@@ -1,5 +1,5 @@
 /* h264.c - the layer under FFmpeg's H.264 decoder (third_party/ffmpeg): what the decoder calls from libavutil and libavcodec, the
- * frame threads, the pictures, and the functions of h264.h. Two workers decode two pictures at once, as FFmpeg's frame threads do:
+ * frame threads, the pictures, and the functions of h264.h. Each worker decodes a picture of its own, as FFmpeg's frame threads do:
  * picture n goes to worker n % workers. Before it decodes, a worker takes on the state the decoder has after the headers of picture
  * n - 1 (ff_h264_update_thread_context), and the rows of a reference picture it needs are waited for with ff_thread_await_progress.
  * Pictures leave one at a time and in order: h264_out is called for picture n only after picture n - 1. */
