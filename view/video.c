@@ -532,6 +532,52 @@ int video_take(video_picture *o)
   return there;
 }
 
+/* The newest picture, for display.c: one that the drawing thread has not taken yet, else the one on the screen. Held under lk, which every other change of
+ * them is under too; the piece is small, so that is short */
+int video_dims(int *w, int *h)
+{
+  int there = 0;
+  if (!work) return 0;
+  lock_in(&lk);
+  if (soft) {
+    const h264_picture *p = next_one.of ? &next_one : on_screen.of ? &on_screen : 0;
+    if (p) { *w = p->w; *h = p->h; there = 1; }
+  } else if (newest >= 0) { *w = pic_w; *h = pic_h; there = 1; }
+  lock_out(&lk);
+  return there;
+}
+
+int video_crop(int x, int y, int w, int h, u8 *out, u32 room, unsigned *number)
+{
+  int there = 0;
+  if (!work || x < 0 || y < 0 || w < 2 || h < 2 || ((x | y | w | h) & 1) || (u32)w * (u32)h / 2 * 3 > room) return 0;
+  lock_in(&lk);
+  if (soft) {
+    const h264_picture *p = next_one.of ? &next_one : on_screen.of ? &on_screen : 0;
+    if (p && x + w <= p->w && y + h <= p->h) {
+      u8 *u = out + w * h, *v = u + w / 2 * (h / 2);
+      for (int j = 0; j < h; j++) copy_fast(out + j * w, p->y + (y + j) * p->y_row + x, (size_t)w);
+      for (int j = 0; j < h / 2; j++) {
+        copy_fast(u + j * (w / 2), p->u + (y / 2 + j) * p->uv_row + x / 2, (size_t)w / 2);
+        copy_fast(v + j * (w / 2), p->v + (y / 2 + j) * p->uv_row + x / 2, (size_t)w / 2);
+      }
+      there = 1;
+    }
+  } else if (newest >= 0 && x + w <= pic_w && y + h <= pic_h) {      /* the unit's decoder: the colours are pairs, U then V */
+    const u8 *l = picture[newest], *c = l + pic_row * pic_h;
+    u8 *u = out + w * h, *v = u + w / 2 * (h / 2);
+    for (int j = 0; j < h; j++) copy_fast(out + j * w, l + (y + j) * pic_row + x, (size_t)w);
+    for (int j = 0; j < h / 2; j++) {
+      const u8 *pair = c + (y / 2 + j) * pic_row + x;
+      for (int i = 0; i < w / 2; i++) { u[j * (w / 2) + i] = pair[2 * i]; v[j * (w / 2) + i] = pair[2 * i + 1]; }
+    }
+    there = 1;
+  }
+  if (there && number) *number = video_pictures;
+  lock_out(&lk);
+  return there;
+}
+
 static void threads(void)
 {
   if (work) return;

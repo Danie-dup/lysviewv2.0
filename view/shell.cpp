@@ -248,6 +248,7 @@ private:
     if (web_shown != (web_open && last.layoutState == 4 && !shown && web_state >= WEB_LOADING)) show();
     if (web_shown && allowed && web_seen != web_picture()) { web_seen = web_picture(); view->quickWindow()->update(); }
     if (beats++ % 20) return;
+    display_poll();                                    /* the driver display follows the setting and CarPlay's picture */
     set("webState", web_state); set("webProgress", web_progress()); set("webTyping", web_typing());
     const u16 *url = 0, *title = 0;
     unsigned text = web_text(&url, &title);

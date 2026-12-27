@@ -923,7 +923,7 @@ def small():
 def chosen():
     kept = lambda: open(real(HOME + "data\\settings")).read()
     connected(); check("what is chosen is told to the page", props["chosen"] == 0b01100, props)
-    press(20, 1); advance(500); check("three points for two: kept, and for the next connection of the iPhone", until(lambda: told() == (1122, 1284, 134, 153), 2000) and kept() == "101100" and picture_size() == Car.OURS and props["chosen"] == 0b01101, (told(), kept(), props))
+    press(20, 1); advance(500); check("three points for two: kept, and for the next connection of the iPhone", until(lambda: told() == (1122, 1284, 134, 153), 2000) and kept() == "1011000" and picture_size() == Car.OURS and props["chosen"] == 0b01101, (told(), kept(), props))
     Car.put(Car.CLIENT + 0x160, *Car.UNIT); live(); advance(1000)      # as when the app was closed and opened again
     check("an iPhone that is connected keeps the size it has, whatever is chosen", picture_size() == Car.OURS and told() == (1122, 1284, 134, 153), (picture_size(), told()))
     press(2, 0); advance(500); Car.unplug(); advance(1500); Car.connect()
@@ -931,9 +931,13 @@ def chosen():
     live(); advance(1500)
     check("its picture is drawn smaller, over the same place", drawn["at"] == place_of(10, 56, 748, 856) and Decoder.ports[1][12:14] == [1136, 1296] and GPU.size[11][1] == 1284 and 1122 <= GPU.size[11][0] <= 1152, (drawn, Decoder.ports, GPU.size))
     check("and touches are taken there", struct.unpack_from("<4I", Car.mem, Car.INPUT + 0xC) == (10, 56, 748, 856))
-    press(20, 0); press(21, 1); check("back, and 60 a second", until(lambda: told() == Car.OURS[:4], 2000) and kept() == "011100" and picture_size()[0] == 1122, (told(), kept(), picture_size()))
+    press(20, 0); press(21, 1); check("back, and 60 a second", until(lambda: told() == Car.OURS[:4], 2000) and kept() == "0111000" and picture_size()[0] == 1122, (told(), kept(), picture_size()))
     press(2, 0); Car.unplug(); advance(1500); check("without an iPhone the settings follow", picture_size() == Car.OURS[:5] + (60,), picture_size())
-    press(23, 0); Car.connect(); advance(1500); GPU.of.clear(); live(); advance(1500); check("the plain way only", set(GPU.of) == {11, 12} and kept() == "011000", (GPU.of, kept()))
+    press(23, 0); Car.connect(); advance(1500); GPU.of.clear(); live(); advance(1500); check("the plain way only", set(GPU.of) == {11, 12} and kept() == "0110000", (GPU.of, kept()))
+    press(26, 2); advance(500); check("the driver display: on is kept as a 2, and told to the page as two bits", kept() == "0110002" and until(lambda: props["chosen"] >> 6 & 3 == 2, 2000), (kept(), props))
+    press(26, 9); advance(500); check("a value that is too large is 2", kept() == "0110002", kept())
+    check("with no memory of the unit to read, the driver display does nothing else", "[layer] the unit's memory cannot be had" in the_log() and "[dim]" not in the_log() and "[screen] output" not in the_log(), the_log()[-600:])
+    press(26, 0); advance(500); check("and off again", kept() == "0110000", kept())
 
 
 def menu():
@@ -1171,7 +1175,7 @@ print("----", STORY)
 globals()[STORY]()
 broken = [hex(a) for a, n in sizes.items() if bytes(uc.mem_read(a + n, 16)) != b"\xA5" * 16]
 check("no write behind a block of memory", not broken, broken)
-errors = [x for x in the_log().splitlines() if "ERROR" in x or " there is no " in x]
+errors = [x for x in the_log().splitlines() if ("ERROR" in x or " there is no " in x) and "[layer] the unit's memory cannot be had" not in x]      # the stand-in has no PhysicalMemory.dll: the driver display (chosen) ends there
 if VERBOSE: print(the_log())
 check("no errors in the log but those expected", STORY in ("web", "hurt", "lag", "late", "slow", "race", "race2", "nolist", "broken", "silent", "busy", "nothing", "gone", "stale", "other", "closed", "refused") or not errors, errors)
 sys.exit(1 if fails else 0)

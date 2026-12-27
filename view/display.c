@@ -1,0 +1,677 @@
+/* display.c - the driver display: the next turn of the iPhone's map, on the screen behind the wheel.
+ *
+ * Ported from Zephyre195's display.c (GPL 2.0, the same licence), which draws the iPhone's own map on an IHU 3.2, whose display chip is a
+ * Renesas R-Car H2. Here the picture is a part of the CarPlay picture the car already decodes (view/video.c), the place where Apple Maps and Google
+ * Maps show the next-turn card. An IHU 3.0 has an R-Car H1: other addresses, one clock bit, two outputs (openihu-xc90/re/dim30/display-map.md).
+ * display_logic.c has what needs no unit: the chip table, whether a layer may be drawn in, where the card is and how it is turned into colours.
+ *
+ * The chip is told by PRR, and nothing else is touched if it is not one that is known. The clock of the display unit is looked at before anything of it
+ * is read, and again before every look. Each output is told by its size: 768 x 1024 is the middle screen and is never written; on a 3.0 the one that is
+ * 640 x 480 (or 960 x 540) is the driver display, and only a layer of it is drawn in. No register is written on a 3.0, only the memory of a layer that passes
+ * every check (plane_accept), and what was there is put back when it ends. On a 3.2 it is Zephyre's: the layer is led aside, which writes its addresses.
+ *
+ *   DIM_PROBE: reads and logs only, once when CarPlay's picture is there and every 30 seconds after: PRR, the clock, the outputs, the layers, what the
+ *              unit's own driver (DTD1:) says of them, and whether the layers' addresses change. Nothing is written, nowhere.
+ *   DIM_ON:    draws the card.
+ *
+ * Nothing here runs before it is asked for. */
+#include "unit.h"
+#include "display_logic.h"
+
+volatile int display_state;                            /* DISPLAY_... */
+
+enum { PRR_PAGE = 0xFF000000, PRR_AT = 0x44 };
+enum { MOST_PLANES = 16, MOST_BUFFERS = 12, PICTURE_MS = 200, PROBE_MS = 30000, WATCH_MS = 100, FULL_EVERY = 20, SEEN = 30 };
+#define DTD_FB_INFO 0x80000058u                        /* DDI_Get_Fb_Info: out {base, size} of the picture memory */
+#define DTD_PLANE 0x80000074u                          /* in: a layer's number 1 to 8; out: DSXR, DSYR, MWR, DSA0R, DSA1R */
+#define DTD_REG_READ 0x8000000Cu                       /* DDI_Input_Reg: in: a number in the driver's register table; out: its value. 0x80000004 and 08 WRITE: never used */
+
+static volatile int wanted, running, failed_mode;
+
+/* ---- the memory of the unit, through the library its own video renderer uses; not cached ---- */
+static HANDLE memory;
+static BOOL (*library)(HANDLE, DWORD, void *, DWORD, void *, DWORD, DWORD *);
+
+static int memory_open(void)
+{
+  if (memory) return 1;
+  HANDLE core = dll_load("coredll.dll");
+  HANDLE (*load)(const wchar_t *) = dll_function(core, "LoadKernelLibrary");
+  library = dll_function(core, "KernelLibIoControl");
+  HANDLE m = load && library ? load(L"PhysicalMemory.dll") : 0;
+  if (!m || m == INVALID_HANDLE_VALUE) { LOGE("[layer] the unit's memory cannot be had, error %u", GetLastError()); return 0; }
+  memory = m;
+  return 1;
+}
+static u8 *map(u32 at, u32 bytes)
+{
+  u32 where[2] = { at, bytes }, va = 0;
+  if (!library(memory, 1, where, sizeof where, &va, sizeof va, 0) || !va) { LOGE("[layer] %x cannot be had, error %u", at, GetLastError()); return 0; }
+  return (u8 *)va;
+}
+static void unmap(u8 *va)
+{
+  u32 where[2] = { (u32)va, 0 };
+  library(memory, 2, where, sizeof where, 0, 0, 0);
+}
+
+/* ---- which chip, and is it clocked ---- */
+static const du_chip *chip;
+static u32 prr, stopped, window_lo, window_hi;         /* window: where a layer's picture may be */
+static volatile u8 *du, *cpg;
+#define REG(at) (*(volatile u32 *)(du + (at)))
+
+static int identify(void)                              /* 1: a chip that is known. PRR is read and nothing else */
+{
+  if (!memory_open()) return 0;
+  u8 *r = map(PRR_PAGE, 4096);
+  if (!r) return 0;
+  prr = *(volatile u32 *)(r + PRR_AT);
+  unmap(r);
+  chip = du_chip_for(prr);
+  LOG("[dim] PRR %x: %s", prr, chip ? chip->name : "not a chip that is known: nothing else is touched");
+  return chip != 0;
+}
+
+static int clock_runs(void)                            /* every look at the display unit is after this: a unit with no clock hangs the bus */
+{
+  if (!cpg) return 0;
+  stopped = *(volatile u32 *)(cpg + chip->mstpsr_off);
+  return !(stopped & chip->stop_mask[0]);
+}
+
+static int du_open(void)
+{
+  if (!identify()) return 0;
+  if (chip->zephyre && !dll_load("libomxr_core.dll")) { LOG("[dim] a 3.2 chip, but the unit has not the library of a 3.2: not touched"); return 0; }
+  if (!cpg && !(cpg = map(chip->cpg_base, 4096))) return 0;
+  if (!clock_runs()) { LOG("[dim] clock %x: the display unit has none, and is not read", stopped); return 0; }
+  if (!du && !(du = map(chip->du_base, chip->du_bytes))) return 0;
+  window_lo = chip->ram_lo; window_hi = chip->ram_hi;
+  return 1;
+}
+
+/* ---- the unit's own driver, DTD1:. Only the codes that read ---- */
+static DWORD dtd_error;
+static HANDLE dtd_open(void)
+{
+  HANDLE h = CreateFileW(L"DTD1:", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING, 0, 0);
+  dtd_error = h == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+  return h == INVALID_HANDLE_VALUE ? 0 : h;
+}
+static int dtd_call(HANDLE h, DWORD code, const u32 *in, DWORD in_n, u32 *out, DWORD out_n, DWORD *got)      /* out: zeroed first */
+{
+  DWORD g = 0;
+  memset(out, 0, out_n);
+  int ok = DeviceIoControl(h, code, (void *)in, in_n, out, out_n, &g, 0);
+  dtd_error = ok ? 0 : GetLastError();
+  if (got) *got = g;
+  return ok;
+}
+static int driver_window(u32 *base, u32 *size)         /* 1: the unit's driver says where its picture memory is, and it is sane */
+{
+  u32 out[16];
+  DWORD got = 0;
+  HANDLE h = dtd_open();
+  if (!h) { LOG("[dim] DTD1: cannot be opened, error %u", dtd_error); return 0; }
+  int ok = dtd_call(h, DTD_FB_INFO, 0, 0, out, sizeof out, &got);
+  CloseHandle(h);
+  *base = out[0]; *size = out[1];
+  if (!ok || got < 8) { LOG("[dim] DTD1: the window is not told, error %u", dtd_error); return 0; }
+  if (*base < 0x40000000u || *base >= 0xC0000000u || (*base & 4095) || !*size || *size > 0xC0000000u - *base) { LOG("[dim] DTD1: the window %x, %x is not sane", *base, *size); return 0; }
+  return 1;
+}
+
+/* ---- the display chip ---- */
+typedef struct { int out, n, w, h, kind, middle, shown, hidden, why, cls, window; u32 at, also, start, stride, bytes, mode, format; } plane;
+static int map_layer;                                  /* the layer that was last seen on the driver display */
+static int drivers;                                    /* outputs that have the size of a driver display */
+
+static int planes(plane *p, int tell)
+{
+  int n = 0;
+  drivers = 0;
+  for (int out = 0; out < chip->outputs; out++) {
+    if (stopped & chip->stop_mask[out]) continue;
+    u32 order = REG(chip->order_reg[out]), t = chip->out_off[out], g = chip->group_off[out];
+    int hidden = 0;
+    if (chip->zephyre && out == 1 && !order) {         /* the car hides its map while it has none to show. Which one it was, or the one that every IHU 3.2 so far has for it */
+      /* shortcut: a car with the small driver display has this layer too, unseen; ask the car which display it has if one turns up */
+      hidden = map_layer ? map_layer : REG(0x210) == 640 && REG(0x214) == 480 && REG(0x220) != REG(0x224) ? 2 : 0;
+      if (hidden) order = (u32)hidden << (hidden - 1) * 4;
+    } else if (chip->zephyre && out == 1) for (int i = 0; i < 8; i++) if (order >> (i * 4) & 15) map_layer = (int)(order >> (i * 4) & 15);
+    int w = (int)(REG(t + 0x44) - REG(t + 0x40)), h = (int)(REG(t + 0x4C) - REG(t + 0x48)), cls = du_size_class(w, h);
+    drivers += cls == DU_DRIVER;
+    if (tell) LOG("[screen] output %d: %d x %d, control %x, order %x, %x: %s", out, w, h, REG(t), order, REG(g + 0x18), cls == DU_MIDDLE ? "the middle screen" : cls == DU_DRIVER ? "the size of a driver display" : "another size");
+    for (int i = 7; i >= 0 && n < MOST_PLANES; i--) {  /* four bits each: which plane, 0: none. The 3.2: 50001 for the middle screen, 20 for the other */
+      int which = (int)(order >> (i * 4) & 15);
+      if (which < 1 || which > 8) continue;
+      plane q = { .out = out, .n = which, .cls = cls, .hidden = hidden != 0 };
+      u32 r = g + (u32)q.n * 0x100;
+      plane_regs rg = { REG(r), REG(r + 0x90), REG(r + 4), REG(r + 0x10), REG(r + 0x14), REG(r + 0x30), REG(r + 0x34), REG(r + 0x20), REG(r + 0x24) };
+      plane_geo geo;
+      plane_geometry(&geo, &rg, !chip->zephyre);
+      q.mode = rg.mode; q.format = rg.format; q.w = geo.w; q.h = geo.h; q.at = geo.at; q.stride = geo.stride; q.start = geo.start;
+      q.window = in_window(geo.at, geo.bytes, window_lo, window_hi);
+      q.shown = (int)(REG(chip->dssr_off[out]) >> (q.n + 15) & 1);      /* DSSR: which of them is on show */
+      q.why = plane_accept(&geo, cls, w, h, window_lo, window_hi, !chip->zephyre);
+      q.middle = q.why == PA_MIDDLE;
+      q.kind = q.why ? NOT_DRAWN : geo.kind;
+      q.bytes = q.why ? 0 : geo.bytes;
+      q.also = q.why || geo.also == geo.at || !in_window(geo.also, geo.bytes, window_lo, window_hi) ? 0 : geo.also;      /* the second picture: the unit changes from one to the other without a new address */
+      if (tell) LOG("[screen]   plane %d: %d x %d at %d,%d from %u,%u, row %u, mode %x, format %x, alpha %x, pictures at %x %x %x, on show %d, in the window %s: %s", q.n, q.w, q.h, REG(r + 0x18), REG(r + 0x1C), rg.spx, rg.spy, q.stride,
+                    q.mode, q.format, REG(r + 8), REG(r + 0x20), REG(r + 0x24), REG(r + 0x28), q.shown, q.window ? "yes" : "no", plane_why(q.why));
+      p[n++] = q;
+    }
+  }
+  return n;
+}
+
+/* ---- drawing over the other screens ---- */
+static struct { u32 at, bytes, stamp; u8 *va, *old; } buffer[MOST_BUFFERS];
+static int buffers;
+
+/* What a layer is to show is first made ready in memory of our own, and then goes over in one piece: the layer is on show meanwhile, so the
+ * shorter that takes the less of a half new picture is seen. When the car changes to its other picture only the second step is done again. */
+static u32 *ready;
+static u32 ready_dots, ready_number;
+static int ready_plane = -1;
+
+/* the card: the part of the picture that was copied last */
+static u8 *card_cur, *card_tmp;
+static u32 card_room;
+static dim_rect card_dim;                              /* w 0: none yet */
+
+static int card_fetch(void)                            /* 1: a new card, 0: as it was, -1: there is none */
+{
+  int pw = 0, ph = 0;
+  unsigned number = 0;
+  if (!video_dims(&pw, &ph)) return -1;
+  dim_rect c = card_crop(pw, ph);
+  if (!c.w) return -1;
+  u32 need = (u32)c.w * (u32)c.h / 2 * 3;
+  if (need > card_room) {
+    if (card_cur) ihu_free(card_cur);
+    if (card_tmp) ihu_free(card_tmp);
+    card_cur = ihu_alloc(need); card_tmp = ihu_alloc(need); card_room = card_cur && card_tmp ? need : 0; card_dim.w = 0;
+    if (!card_room) { LOGE("[dim] no memory for the card"); return -1; }
+  }
+  if (!video_crop(c.x, c.y, c.w, c.h, card_tmp, card_room, &number)) return -1;
+  if (card_dim.w == c.w && card_dim.h == c.h && !memcmp(card_cur, card_tmp, need)) return 0;
+  u8 *keep = card_cur;
+  card_cur = card_tmp; card_tmp = keep; card_dim = c;
+  return 1;
+}
+
+static int make_ready(const plane *p)
+{
+  u32 dots = (u32)p->w * (u32)p->h;
+  if (dots > ready_dots) {
+    if (ready) ihu_free(ready);
+    ready = ihu_alloc(dots * 4); ready_dots = ready ? dots : 0;
+    if (!ready) return 0;
+  }
+  dim_rect to = card_fit(card_dim.w, card_dim.h, p->w, p->h, chip->top_div);
+  card_src s = { card_cur, card_cur + card_dim.w * card_dim.h, card_cur + card_dim.w * card_dim.h + card_dim.w / 2 * (card_dim.h / 2), card_dim.w, card_dim.w / 2, card_dim.w, card_dim.h };
+  card_render(ready, p->w, p->h, &to, &s);
+  return 1;
+}
+
+static void go_over(const plane *p, u8 *to)
+{
+  static u16 small[2048];
+  if (!to) return;
+  for (int j = 0; j < p->h; j++) {
+    const u32 *row = ready + j * p->w;
+    u8 *o = to + p->start + (u32)j * p->stride;
+    if (p->kind == ARGB8888) { copy_fast(o, row, (u32)p->w * 4); continue; }
+    for (int i = 0; i < p->w; i++) small[i] = (u16)colour(p->kind, row[i] >> 16 & 255, row[i] >> 8 & 255, row[i] & 255);
+    copy_fast(o, small, (u32)p->w * 2);
+  }
+}
+
+static int buffer_of(const plane *p, u32 at)
+{
+  int i = 0;
+  while (i < buffers && (buffer[i].at != at || buffer[i].bytes != p->bytes)) i++;
+  if (i < buffers) return i;
+  if (i == MOST_BUFFERS) return -1;
+  u8 *old = ihu_alloc(p->bytes), *va = old ? map(at, p->bytes) : 0;
+  if (!va) { if (old) ihu_free(old); return -1; }
+  copy_fast(old, va, p->bytes);
+  buffer[i].at = at; buffer[i].bytes = p->bytes; buffer[i].va = va; buffer[i].old = old; buffer[i].stamp = 0;
+  buffers++;
+  LOG("[screen] output %d, plane %d has a picture at %x", p->out, p->n, at);
+  return i;
+}
+
+/* ---- a 3.2 only: memory for the two pictures. A piece that the unit's GraphicsLib.dll gives out, as Android Auto+ has it for its map in cars. If it gives none, the
+ * first picture of layer 7, or 6, which the unit keeps ready but has never drawn in (blank in every copy from a car).
+ * Behind them is noted where the layer was led to before, for a start after this program was ended by force. The library does not take such a piece back then. */
+enum { NOTE = 0x4E4F5445 };
+static struct { int on, slot, layer, shows; volatile u32 *reg; void *piece; u8 *va; u32 at, room, was[2], *note, led, again; } aside;      /* layer 0: the memory is `piece`; shows: how often the layer was hidden and is shown by us */
+static int aside_never;
+
+static int ours(u32 at) { return at == aside.at || at == aside.at + aside.room; }
+static void lead(volatile u32 *reg, u32 first, u32 second) { reg[0] = first; reg[1] = second; }      /* DSA0R, DSA1R: taken over by the chip between two pictures */
+void display_crashed(void) { if (aside.on) lead(aside.reg, aside.was[0], aside.was[1]); }
+
+static int in_use(int layer)
+{
+  for (int out = 0; out < 2; out++) for (int i = 0; i < 8; i++) if ((int)(REG(chip->order_reg[out]) >> (i * 4) & 15) == layer) return 1;      /* the third output has layers of its own */
+  return 0;
+}
+static int taken_back(void) { return aside.layer && in_use(aside.layer); }
+
+/* ---- the library: surfaces that are on no screen, w a multiple of 16, four bytes a dot, in one piece ---- */
+static struct { void *(*make)(int, int, u32 *), *(*end)(void *); u32 (*where)(void *); } gfx;
+static void mark(const wchar_t *name, int on)          /* a file in data\\: left while the unit is asked for memory, for a start after the program was ended by force */
+{
+  wchar_t path[320];
+  wsprintfW(path, L"%s%s", g_data, name);
+  if (!on) { DeleteFileW(path); return; }
+  HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+  if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+}
+static int marked(const wchar_t *name)
+{
+  wchar_t path[320];
+  wsprintfW(path, L"%s%s", g_data, name);
+  return GetFileAttributesW(path) != 0xFFFFFFFFu;
+}
+
+static void *piece_of(u32 stride, u32 all, u32 *at)
+{
+  static int tried;
+  u32 about[8] = { 0 };                                /* six words are written */
+  if (tried < 0 || stride & 63) return 0;
+  if (!tried) {
+    tried = -1;
+    if (marked(L"memory-try")) { LOGE("[screen] an earlier start ended while it asked the unit for memory: not asked again"); return 0; }
+    HANDLE g = dll_load("GraphicsLib.dll");
+    if (!g) return 0;
+    gfx.make = dll_function(g, "NGFX_CreatePixmapSurface"); gfx.end = dll_function(g, "NGFX_DeletePixmapSurface"); gfx.where = dll_function(g, "?GetCurrent3DRenderAddress@NSurface@@QAAKXZ");
+    if (!gfx.make || !gfx.end || !gfx.where) return 0;
+    tried = 1;
+  }
+  mark(L"memory-try", 1);
+  void *piece = gfx.make((int)(stride / 4), (int)((all + stride - 1) / stride), about);
+  *at = piece ? gfx.where(piece) : 0;
+  if (piece && (!in_window(*at, all, window_lo, window_hi) || *at & 4095)) { LOG("[screen] the unit's memory at %x cannot be used", *at); gfx.end(piece); piece = 0; }
+  mark(L"memory-try", 0);
+  return piece;
+}
+
+static int aside_from(const plane *p, u8 *va, u32 at, u32 room, int layer, void *piece)
+{
+  aside.va = va; aside.at = at; aside.room = room; aside.note = (u32 *)(va + room * 2); aside.layer = layer; aside.piece = piece;
+  aside.slot = 0; aside.again = 0; aside.shows = 0; aside.led = GetTickCount();
+  aside.reg = &REG((u32)p->n * 0x100 + 0x20);
+  aside.was[0] = p->at; aside.was[1] = p->also;
+  aside.note[1] = p->at; aside.note[2] = p->also; aside.note[3] = p->at ^ p->also; aside.note[0] = NOTE;
+  aside.on = 1;
+  LOG("[screen] output %d, plane %d is led from %x, %x to %s %d, %x", p->out, p->n, p->at, p->also, layer ? "layer" : "memory of our own", layer, at);
+  return 1;
+}
+
+static int led_before(const plane *p, u32 room)        /* by an earlier start that was ended by force: 1: given back */
+{
+  volatile u32 *reg = &REG((u32)p->n * 0x100 + 0x20);
+  for (u32 k = 1; k <= 2; k++) {                       /* its second picture is on show, or its first */
+    u32 at = p->at - (2 - k) * room, all = room * 2 + 16, n[4];
+    u8 *va = in_window(at, all, window_lo, window_hi) ? map(p->at + k * room, 16) : 0;
+    if (!va) continue;
+    memcpy(n, va, 16);
+    unmap(va);
+    int is = n[0] == NOTE && n[3] == (n[1] ^ n[2]) && n[1] != n[2] && in_window(n[1], p->bytes, window_lo, window_hi) && in_window(n[2], p->bytes, window_lo, window_hi);
+    if (!is) continue;
+    LOG("[screen] the last start was ended while the layer was led aside: given back to %x, %x", n[1], n[2]);
+    lead(reg, n[1], n[2]);
+    Sleep(40);
+    if ((va = map(at, all))) { memset(va, 0, all); unmap(va); }
+    return 1;
+  }
+  return 0;
+}
+
+static int aside_begin(const plane *p)
+{
+  if (aside.on) return 1;
+  if (!chip->zephyre || aside_never || p->kind != ARGB8888 || chip->group_off[p->out]) return 0;
+  u32 room = (p->bytes + 4095) & ~4095u, all = room * 2 + 16, at = 0;
+  if (!p->also && led_before(p, room)) return 0;       /* with the next look, from the car's own addresses */
+  void *piece = p->also ? piece_of(p->stride, all, &at) : 0;
+  if (piece) {
+    u8 *va = map(at, all);
+    if (va) return aside_from(p, va, at, room, 0, piece);
+    gfx.end(piece);
+  }
+  for (int layer = 7; layer >= 6; layer--) {
+    volatile u32 *r = &REG((u32)layer * 0x100);
+    at = r[8] & ~15u;
+    if (in_use(layer) || r[4] * r[5] * 4 < all || r[4] > 2048 || r[5] > 2048 || !in_window(at, all, window_lo, window_hi)) continue;
+    u8 *va = map(at, all);
+    if (!va) continue;
+    u32 *note = (u32 *)(va + room * 2);
+    if (note[0] == NOTE && note[3] == (note[1] ^ note[2])) memset(va, 0, all);      /* left by such a start; the layer is not led there any more */
+    if (!p->also) { unmap(va); continue; }              /* what the other picture is, is not known */
+    u32 some[256], used = 0;
+    for (u32 i = 0; i < all && !used; i += sizeof some) {
+      u32 n = all - i < sizeof some ? all - i : sizeof some;
+      copy_fast(some, va + i, n);
+      for (u32 k = 0; k < n / 4; k++) used |= some[k];
+    }
+    if (used) { LOG("[screen] layer %d has a picture: not taken", layer); unmap(va); continue; }
+    return aside_from(p, va, at, room, layer, 0);
+  }
+  aside_never = 1;
+  LOG("[screen] no memory that is not in use: the car's pictures are painted over");
+  return 0;
+}
+
+static void aside_end(void)
+{
+  if (!aside.on) return;
+  if (aside.shows) for (int i = 0; i < 2; i++) {       /* the car had hidden it, and an old map of its own is not to come back */
+    u8 *va = map(aside.was[i], aside.room);
+    if (va) { memset(va, 0, aside.room); unmap(va); }
+  }
+  lead(aside.reg, aside.was[0], aside.was[1]);
+  aside.on = 0;
+  Sleep(40);                                           /* the last picture is on show until the chip has taken over the addresses */
+  if (!taken_back()) memset(aside.va, 0, aside.room * 2 + 16); else memset(aside.note, 0, 16);
+  unmap(aside.va);
+  if (aside.piece) { gfx.end(aside.piece); aside.piece = 0; }
+}
+
+static void aside_show(const plane *p)                 /* what is ready goes where nothing is on show, then the layer is led there: no half picture is seen */
+{
+  aside.slot ^= 1;
+  u8 *to = aside.va + (aside.slot ? aside.room : 0);
+  go_over(p, to);
+  (void)*(volatile u32 *)(to + p->bytes - 4);          /* read back: all has arrived there */
+  lead(aside.reg, aside.at + (aside.slot ? aside.room : 0), aside.at + (aside.slot ? aside.room : 0));
+  aside.led = GetTickCount();
+  if (p->hidden && aside.shows < 20 && !REG(chip->order_reg[1])) {      /* shown only now that our picture is there. A car that hides it again and again has its reason */
+    if (!aside.shows++) LOG("[screen] the car had hidden the layer: shown");
+    REG(chip->order_reg[1]) = (u32)p->n << (p->n - 1) * 4;
+  }
+}
+
+static void put_back(void)
+{
+  aside_end();
+  while (buffers) {
+    buffers--;
+    copy_fast(buffer[buffers].va, buffer[buffers].old, buffer[buffers].bytes);
+    unmap(buffer[buffers].va);
+    ihu_free(buffer[buffers].old);
+  }
+}
+
+/* ---- DIM_ON ---- */
+static void draw_loop(int *end)
+{
+  static plane p[MOST_PLANES];
+  u32 before[MOST_PLANES] = { 0 }, began = GetTickCount(), drawn = 0, changed = 0, spent = 0, number = 1, last = 0, cost = 0, shown = 0, fetched = 0, fetch_at = 0;
+  int have_card = 0;
+  ready_plane = -1;
+  card_dim.w = 0;
+  if (!chip->zephyre) {                                /* the unit's own driver must say the same of its picture memory as the table does, or nothing is drawn */
+    u32 base = 0, size = 0;
+    if (!driver_window(&base, &size)) { *end = DISPLAY_NONE; return; }
+    if (base != chip->ram_lo || base + size != chip->ram_hi) { LOG("[dim] the driver's picture memory %x, %x is not the one that is known: nothing is drawn", base, size); *end = DISPLAY_NONE; return; }
+  }
+  planes(p, 1);
+  if (!chip->zephyre && drivers != 1) { LOG("[dim] %d outputs have the size of a driver display, not one: nothing is drawn", drivers); *end = DISPLAY_NONE; return; }
+  for (;;) {
+    u32 t = GetTickCount();
+    if (wanted != DISPLAY_DRAW) break;
+    if (!clock_runs()) { Sleep(200); continue; }       /* the display unit has no clock: it is not read */
+    int n = planes(p, 0), there = 0;
+    for (int i = 0; i < n; i++) there |= !p[i].middle && p[i].kind && !(p[i].hidden && aside_never);
+    if (!there && t - began > 2000) { LOG("[dim] no layer that may be drawn in: nothing is drawn"); *end = DISPLAY_NONE; break; }
+    if (fetched != video_pictures && t - fetch_at >= PICTURE_MS && t - last >= 2 * cost) {      /* at most five a second, and only if the picture is a new one */
+      fetch_at = t;
+      int got = card_fetch();
+      if (got >= 0) fetched = video_pictures;
+      have_card = got >= 0 && card_dim.w;
+      if (got < 0 && (buffers || aside.on)) put_back();
+      if (got > 0) { number++; last = t; }
+    }
+    if (!have_card) { Sleep(50); continue; }
+    for (int i = 0; i < n; i++) {
+      if (p[i].middle || !p[i].kind || (p[i].hidden && aside_never)) continue;      /* a hidden one painted over would show the car's own map at every change */
+      if (aside.on && (taken_back() || p[i].bytes > aside.room || aside.again > 20)) { LOG("[screen] layer %d is given back: %u bytes, set up again %u times", aside.layer, p[i].bytes, aside.again); aside_never = 1; put_back(); break; }      /* with the next look the other way */
+      int was_on = aside.on;
+      if (aside_begin(&p[i])) {
+        if (!was_on) shown = 0;
+        if (aside.reg != &REG((u32)p[i].n * 0x100 + 0x20)) continue;      /* one layer is led aside; a car has no second one there */
+        int again = 0;
+        if (shown && t - aside.led >= 100) for (int j = 0; j < 2; j++) {      /* after the unit has slept, say: the addresses are the car's again */
+          u32 at = aside.reg[j] & ~15u;
+          if (!ours(at)) { again = 1; if (in_window(at, p[i].bytes, window_lo, window_hi)) aside.note[1 + j] = aside.was[j] = at; }
+        }
+        if (again) { aside.note[3] = aside.was[0] ^ aside.was[1]; aside.again++; LOG("[screen] the car has set the layer up again: %x, %x", aside.was[0], aside.was[1]); }
+        if (before[i] != 1u + (u32)p[i].shown) { before[i] = 1u + (u32)p[i].shown; changed++; }      /* unseen now */
+        if (shown == number && !again && !(p[i].hidden && aside.shows < 20)) continue;
+        u32 s = GetTickCount();
+        if (!make_ready(&p[i])) continue;
+        aside_show(&p[i]);
+        shown = number; drawn++; cost = GetTickCount() - s; spent += cost;
+        continue;
+      }
+      if (chip->zephyre && aside_never == 0 && p[i].kind == ARGB8888 && !chip->group_off[p[i].out]) continue;      /* just given back: look again */
+      if (p[i].hidden) continue;
+      int b = buffer_of(&p[i], p[i].at), c = p[i].also ? buffer_of(&p[i], p[i].also) : -1;
+      if (b < 0) continue;
+      u32 now = p[i].at + (u32)p[i].shown;
+      int flipped = before[i] != now;
+      if (flipped) { before[i] = now; changed++; }
+      if (!flipped && buffer[b].stamp == number) continue;
+      u32 s = GetTickCount();
+      if (ready_plane != i || ready_number != number) {
+        ready_plane = -1;
+        if (!make_ready(&p[i])) continue;
+        ready_plane = i; ready_number = number;
+      }
+      int other = c >= 0 && p[i].shown;                /* the one on show first */
+      go_over(&p[i], buffer[other ? c : b].va);
+      if (c >= 0) go_over(&p[i], buffer[other ? b : c].va);
+      buffer[b].stamp = number;
+      drawn++; cost = GetTickCount() - s; spent += cost;      /* never more than half of the time: the middle screen comes first */
+    }
+    Sleep(10);
+  }
+  put_back();
+  LOG("[dim] over: drawn %u times in %u ms, the car's own picture changed %u times in %u ms", drawn, spent, changed, GetTickCount() - began);
+}
+
+/* ---- DIM_PROBE: reads only ---- */
+/* what the layers' registers say now, six a layer: MR, DSA0R, DSA1R, DSXR, DSYR, MWR; before them DS1PR and DS2PR */
+enum { WATCHED = 2 + 8 * 6 };
+static u32 watched[WATCHED], changes[WATCHED], logged;
+static const char *const watched_name[6] = { "MR", "DSA0R", "DSA1R", "DSXR", "DSYR", "MWR" };
+
+static u32 sample(int note)                            /* a number that says if what a layer shows has changed (not MR, which may change at every picture) */
+{
+  u32 now[WATCHED], digest = 2166136261u;
+  now[0] = REG(chip->order_reg[0]); now[1] = REG(chip->order_reg[1]);
+  for (u32 n = 1; n <= 8; n++) {
+    u32 r = chip->group_off[0] + n * 0x100, *v = now + 2 + (n - 1) * 6;
+    v[0] = REG(r); v[1] = REG(r + 0x20); v[2] = REG(r + 0x24); v[3] = REG(r + 0x10); v[4] = REG(r + 0x14); v[5] = REG(r + 4);
+  }
+  for (int i = 0; i < WATCHED; i++) {
+    if (note && now[i] != watched[i]) {
+      changes[i]++;
+      if (logged++ < 40) {
+        if (i < 2) LOG("[dim] changed: DS%dPR %x -> %x", i + 1, watched[i], now[i]);
+        else LOG("[dim] changed: plane %d %s %x -> %x", (i - 2) / 6 + 1, watched_name[(i - 2) % 6], watched[i], now[i]);
+      }
+    }
+    watched[i] = now[i];
+    if (i < 2 || (i - 2) % 6) digest = (digest ^ now[i]) * 16777619u;
+  }
+  return digest;
+}
+
+static void say_changes(void)                          /* how often each changed since the last time */
+{
+  char line[300];
+  int o = fmt(line, sizeof line, "[dim] changes since the last report:");
+  int any = 0;
+  for (int i = 0; i < WATCHED; i++) if (changes[i]) {
+    any = 1;
+    o += i < 2 ? fmt(line + o, (int)sizeof line - o, " DS%dPR %u", i + 1, changes[i]) : fmt(line + o, (int)sizeof line - o, " plane %d %s %u", (i - 2) / 6 + 1, watched_name[(i - 2) % 6], changes[i]);
+    changes[i] = 0;
+  }
+  if (!any) fmt(line + o, (int)sizeof line - o, " none");
+  LOG("%s", line);
+}
+
+static void probe_registers(void)                      /* a 3.0: what display-map.md section 8 lists. Every one is a register of the table in DTD.dll, or of the group's block */
+{
+  char line[200];
+  LOG("[dim] DS1PR %x DS2PR %x DORCR %x DPTSR %x DAPTSR %x", REG(0x11020), REG(0x11024), REG(0x11000), REG(0x11004), REG(0x11008));
+  for (int out = 0; out < chip->outputs; out++) {
+    u32 t = chip->out_off[out];
+    LOG("[dim] output %d: DSYSR %x DSMR %x (interlaced %d) DSSR %x, HDSR %x HDER %x VDSR %x VDER %x HCR %x VCR %x DESR %x DEWR %x", out, REG(t), REG(t + 4), (int)(REG(t + 4) >> 19 & 1), REG(t + 8),
+        REG(t + 0x40), REG(t + 0x44), REG(t + 0x48), REG(t + 0x4C), REG(t + 0x50), REG(t + 0x58), REG(t + 0x78), REG(t + 0x7C));
+  }
+  int o = fmt(line, sizeof line, "[dim] a layer's number: in DS1PR, in DS2PR, DPTSR bit (0: DU0, 1: DU1):");
+  for (int n = 1; n <= 8; n++) {
+    int a = 0, b = 0;
+    for (int i = 0; i < 8; i++) { a |= (int)(REG(0x11020) >> (i * 4) & 15) == n; b |= (int)(REG(0x11024) >> (i * 4) & 15) == n; }
+    o += fmt(line + o, (int)sizeof line - o, " %d: %d%d%d", n, a, b, (int)(REG(0x11004) >> (n - 1) & 1));
+  }
+  LOG("%s", line);
+  for (u32 a = 0; a < 2; a++) {
+    u32 r = 0xA100 + a * 0x100;
+    LOG("[dim] alpha plane %d: MR %x DSXR %x DSYR %x DSA0R %x DSA1R %x", a + 1, REG(r), REG(r + 0x10), REG(r + 0x14), REG(r + 0x20), REG(r + 0x24));
+  }
+  LOG("[dim] capture: %x %x", REG(0xC104), REG(0xC120));
+  if (cpg && chip->smstpcr_off) LOG("[dim] clock registers: MSTPSR %x (the DU's bit: %d), SMSTPCR %x", stopped, (stopped & chip->stop_mask[0]) != 0, *(volatile u32 *)(cpg + chip->smstpcr_off));
+}
+
+static void dtd_regs(HANDLE h, u32 first, u32 count)
+{
+  char line[200];
+  for (u32 i = 0; i < count; i += 8) {
+    int o = fmt(line, sizeof line, "[dim] DTD1 register %u..:", first + i);
+    for (u32 k = i; k < i + 8 && k < count; k++) {
+      u32 in = first + k, out[4];
+      DWORD got = 0;
+      o += dtd_call(h, DTD_REG_READ, &in, 4, out, sizeof out, &got) ? fmt(line + o, (int)sizeof line - o, " %08x", out[0]) : fmt(line + o, (int)sizeof line - o, " --------");
+    }
+    LOG("%s", line);
+  }
+}
+
+static void probe_driver(void)                         /* what the unit's own driver says: the same layers, through its own mapping */
+{
+  u32 out[16], in = 0;
+  DWORD got = 0;
+  HANDLE h = dtd_open();
+  if (!h) { LOG("[dim] DTD1: cannot be opened, error %u", dtd_error); return; }
+  int ok = dtd_call(h, DTD_FB_INFO, 0, 0, out, sizeof out, &got);
+  LOG("[dim] DTD1 %x (window): %s, error %u, %u bytes: %08x %08x %08x %08x", DTD_FB_INFO, ok ? "ok" : "failed", dtd_error, got, out[0], out[1], out[2], out[3]);
+  for (in = 1; in <= 8; in++) {
+    ok = dtd_call(h, DTD_PLANE, &in, 4, out, sizeof out, &got);
+    LOG("[dim] DTD1 %x (layer %u: DSXR DSYR MWR DSA0R DSA1R): %s, error %u, %u bytes: %08x %08x %08x %08x %08x %08x %08x %08x", DTD_PLANE, in, ok ? "ok" : "failed", dtd_error, got,
+        out[0], out[1], out[2], out[3], out[4], out[5], out[6], out[7]);
+  }
+  LOG("[dim] DTD1 %x: the driver's register table, by number; 368 is DSYSR, 407 + 22 a layer is its MR, if the table is as DTD.dll's code says", DTD_REG_READ);
+  dtd_regs(h, 368, 39);
+  for (u32 n = 0; n < 8; n++) dtd_regs(h, 407 + 22 * n, 24);
+  CloseHandle(h);
+}
+
+static void probe_memory(const plane *p, int n)        /* what a layer that may be drawn in shows now: read, through a map of its own, and not kept */
+{
+  for (int i = 0; i < n; i++) {
+    if (p[i].why || p[i].bytes == 0) continue;
+    u32 bytes = p[i].bytes < 65536 ? p[i].bytes : 65536, used = 0, first[16] = { 0 };
+    volatile u32 *va = (volatile u32 *)map(p[i].at, bytes);
+    if (!va) continue;
+    for (u32 k = 0; k < bytes / 4; k++) { u32 v = va[k]; used += v != 0; if (k < 16) first[k] = v; }
+    unmap((u8 *)va);
+    LOG("[dim] layer %d at %x: %u of the first %u words are not 0; the first: %08x %08x %08x %08x %08x %08x %08x %08x", p[i].n, p[i].at, used, bytes / 4, first[0], first[1], first[2], first[3], first[4], first[5], first[6], first[7]);
+  }
+}
+
+static void probe_report(int full)
+{
+  static plane p[MOST_PLANES];
+  if (!full) { say_changes(); return; }
+  LOG("[dim] ---- probe ---- the display library of a 3.2: %s, the unit's memory: %s", LoadLibraryW(L"libomxr_core.dll") ? "there" : "not there", memory ? "there" : "not there");
+  if (!identify()) return;                             /* PRR again; the chip does not change */
+  if (!clock_runs()) { LOG("[dim] clock %x: the display unit has none, and is not read", stopped); return; }
+  int n = planes(p, 1);
+  LOG("[dim] outputs of the size of a driver display: %d", drivers);
+  if (!chip->zephyre) { probe_registers(); probe_driver(); probe_memory(p, n); }
+  say_changes();
+}
+
+static void probe_loop(int *end)
+{
+  u32 round = 0, next = 0, printed = 0;
+  if (!du_open()) { *end = DISPLAY_NONE; return; }
+  sample(0);
+  memset(changes, 0, sizeof changes);
+  logged = 0;
+  for (;;) {
+    u32 t = GetTickCount();
+    if (wanted != DISPLAY_PROBE) break;
+    if (!clock_runs()) { LOG("[dim] clock %x: the display unit has none, and is not read", stopped); Sleep(1000); continue; }
+    u32 digest = sample(1);
+    if (!round || (int)(t - next) >= 0) {              /* once, and then every 30 seconds: all of it if the layers have changed, or now and then */
+      int full = !round || digest != printed || round % FULL_EVERY == 0;
+      LOG("[dim] probe %u: %s", round, full ? "all of it" : "the layers are as they were");
+      probe_report(full);
+      printed = digest; next = t + PROBE_MS; round++;
+    }
+    Sleep(WATCH_MS);
+  }
+  LOG("[dim] probe over after %u reports; nothing was written", round);
+}
+
+/* ---- the thread ---- */
+static DWORD show_thread(void *unused)
+{
+  int what = wanted, end = DISPLAY_OFF;
+  (void)unused;
+  touch_stack(8);
+  if (what == DISPLAY_PROBE) probe_loop(&end);
+  else if (du_open()) draw_loop(&end);
+  else end = DISPLAY_NONE;
+  if (what != DISPLAY_PROBE) put_back();               /* nothing, if it was not begun */
+  if (end == DISPLAY_NONE) failed_mode = what;         /* not asked again until it is turned off */
+  display_state = end;
+  running = 0;
+  return 0;
+}
+
+void display_show(int what)                            /* DISPLAY_...; 0: off */
+{
+  if (!what) { wanted = 0; failed_mode = 0; return; }
+  wanted = what;
+  if (running) return;                                 /* a thread of another kind ends itself, and the next look starts this one */
+  running = 1;
+  display_state = what;
+  if (!thread_start("driver display", show_thread, 0, 0, 254)) { running = 0; display_state = DISPLAY_NONE; failed_mode = what; }
+}
+
+void display_end(void)
+{
+  display_show(0);
+  for (u32 t = GetTickCount(); running && GetTickCount() - t < 1500; ) Sleep(10);
+}
+
+void display_poll(void)
+{
+  int want = DISPLAY_OFF;
+  if (carplay_live == LIVE_YES && carplay_w) want = setting[SET_DIM] == DIM_ON ? DISPLAY_DRAW : setting[SET_DIM] == DIM_PROBE ? DISPLAY_PROBE : DISPLAY_OFF;
+  if (!want) { if (wanted || failed_mode) display_show(0); return; }
+  if (want == failed_mode) return;
+  if (wanted != want || !running) display_show(want);
+}

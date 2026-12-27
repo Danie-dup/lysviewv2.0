@@ -62,6 +62,7 @@ extern "C" int ihu_main(void)
   LOG("[view] entering the event loop");
   int rc = QGuiApplication::exec();
   carplay_end();
+  display_end();                                           /* what the driver display showed is put back */
   web_command_in(WEB_OPEN, 0);
   LOG("[view] exit %d", rc);
   Sleep(400);

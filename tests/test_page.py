@@ -167,6 +167,13 @@ check("the switches are as the program says", part("settingsPage").isVisible() a
 for i, to in enumerate((1, 1, 0, 0, 1, 1)): tap("setting%d" % i); did("switch %d asks for the other" % i, (20 + i, to))
 tell(chosen=0b110011); check("and follows", on() == [True, True, False, False, True, True], on())
 check("before the first CarPlay there is nothing to tell", "15 seconds" in part("last").property("text")); tell(rate=195, took=28); look("settings, after CarPlay"); check("then it says how it went", "19.5 pictures a second" in part("last").property("text") and "28 ms" in part("last").property("text"))
+# the driver display: off, probe, on; the third value is two bits of `chosen` (view/settings.c SET_DIM)
+dim = lambda: [part(n).property("selected") for n in ("dimOff", "dimProbe", "dimOn")]
+check("the driver display row is there, and says off", part("dim").isVisible() and dim() == [True, False, False], dim())
+for n, (name, value) in enumerate((("dimProbe", 1), ("dimOn", 2), ("dimOff", 0))): tap(name); did("the driver display: %s asks for %d" % (name, value), (26, value))
+tell(chosen=0b01100 | 1 << 6); check("probe is shown as chosen", dim() == [False, True, False], dim())
+tell(chosen=0b01100 | 1 << 7); look("settings, driver display on"); check("on is shown as chosen", dim() == [False, False, True], dim())
+tell(chosen=0b01100); check("and off again, with the switches as they were", dim() == [True, False, False] and on() == [False, False, True, True, False, False], (dim(), on()))
 tap("settingsBack"); look("home, after CarPlay"); check("the home screen too", part("homePage").isVisible() and part("rateTile").property("name") == "20 a second")
 # ---- the owner's picture of the car, from a stick ----
 mine = os.path.join(os.path.dirname(PKG), "data", "car.png"); os.makedirs(os.path.dirname(mine), exist_ok=True)

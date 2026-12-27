@@ -33,10 +33,12 @@ extern void *(*copy_fast)(void *, const void *, size_t);    /* the unit's own me
 void touch_stack(int pages);                           /* before a function with large frames runs on a thread */
 
 /* ---- settings.c: what the page lets one choose, kept in data\\settings ---- */
-enum { SET_SHARP, SET_RATE, SET_CORES, SET_DRAWING, SET_FIRST, SET_THIRD, SETTINGS };
+enum { SET_SHARP, SET_RATE, SET_CORES, SET_DRAWING, SET_FIRST, SET_THIRD, SET_DIM, SETTINGS };
+enum { DIM_OFF, DIM_PROBE, DIM_ON };                   /* the values of SET_DIM, the only one that is not 0 or 1 */
 /* SHARP 1: the iPhone draws 1.5 times as fine; RATE 1: 60 pictures a second are asked for, not 30; CORES 1: two pictures are decoded at a time;
  * DRAWING 1: the quickest way to hand a picture to OpenGL is looked for, 0: the plain one; FIRST 1: the picture goes before other programs;
- * THIRD 1: with CORES, three pictures are decoded at a time. A new one goes to the end: what is kept is in this order */
+ * THIRD 1: with CORES, three pictures are decoded at a time; DIM: the driver display, DIM_OFF, DIM_PROBE (only looks and logs) or DIM_ON (shows the next turn).
+ * A new one goes to the end: what is kept is in this order */
 extern volatile int setting[SETTINGS];
 void settings_load(void);
 void settings_set(int which, int to);
@@ -68,6 +70,11 @@ extern volatile int video_rate, video_took;            /* of the last 300: pictu
 /* the newest picture; 0: none. Drawing thread only; it stays valid until the next call. */
 typedef struct { const u8 *y, *u, *v; int row, uv_row, w, h, fresh; } video_picture;      /* row, uv_row: bytes in a row, perhaps more than are seen. v 0: u has pairs of both */
 int video_take(video_picture *p);
+/* For display.c, any thread: the size of the newest picture, 0: there is none */
+int video_dims(int *w, int *h);
+/* A piece of the newest picture, copied: w x h of brightness, then w/2 x h/2 of U, then of V, with no gaps. x, y, w, h even. 0: there is no such picture.
+ * number: how many pictures had been decoded then */
+int video_crop(int x, int y, int w, int h, u8 *out, u32 room, unsigned *number);
 
 /* ---- screen.c ---- */
 void screen_swapped(void);                             /* after each time the window was drawn */
@@ -75,6 +82,14 @@ int screen_start(void);
 void screen_place(int x, int y, int w, int h, int web);      /* web: the browser's picture, not the iPhone's */
 void screen_draw(void);
 extern volatile unsigned screen_drawn;
+
+/* ---- display.c: the driver display behind the wheel; display_logic.c is what needs no unit ---- */
+enum { DISPLAY_NONE = -1, DISPLAY_OFF, DISPLAY_PROBE, DISPLAY_DRAW };
+extern volatile int display_state;                     /* what it is doing; DISPLAY_NONE: it ended, because this unit cannot */
+void display_poll(void);                               /* five times a second, any thread: starts and ends it as the setting and CarPlay's picture say */
+void display_show(int what);                           /* DISPLAY_...; 0 ends it, and the layer is put back */
+void display_end(void);                                /* the same, and waits until it is put back: before the program ends */
+void display_crashed(void);                            /* in a crash: if a layer was led aside, the car's own addresses */
 
 /* ---- web.c ---- */
 extern volatile int web_state;                         /* web.h: WEB_... */
