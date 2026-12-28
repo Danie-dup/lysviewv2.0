@@ -934,3 +934,12 @@ void carplay_end(void)
   for (int i = 0; i < 550 && ending != 2; i++) Sleep(20);      /* DiPO.exe can take five seconds, twice */
   plane_closed();                                      /* not before the car's decoder is free again: graph30_end() in main.cpp then puts the display as it was */
 }
+
+/* ---- for second30.c (CarPlay+ 1.3.0, the second screen): reuses this file's own open DiPO.exe handle and its already-verified
+ * "known unit" state, instead of opening a second one. 3.0 only: unit->plane says so. ---- */
+int carplay_dipo_peek(u32 at, void *to, u32 n) { return dipo && peek(at, to, n); }
+int carplay_dipo_poke(u32 at, const void *from, u32 n) { return dipo && poke(at, from, n); }
+int carplay_dipo_ready(void) { return dipo != 0 && unit != 0 && unit->plane != 0; }      /* an open handle, and it is the IHU 3.0 */
+u32 carplay_dipo_ui_import(void) { return unit ? unit->dll : 0; }                        /* DiPO.exe's IAT slot for dipo_command_request_ui */
+int carplay_dipo_session(void) { return (int)is.session; }                               /* 3, 4: an iPhone is connected with CarPlay */
+HANDLE carplay_dipo_handle(void) { return dipo; }                                        /* for VirtualAllocEx et al., which need the real handle, not a peek/poke wrapper */
