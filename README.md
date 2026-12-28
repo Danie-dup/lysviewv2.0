@@ -8,7 +8,7 @@ instead of the car's own 748 × 480, with nothing but the head unit itself. No a
 soon as the iPhone is connected. Nothing else is in it.
 
 It is a fork of kaamo5's Lysview, which is a fork of [Lystic317/lysviewv2.0](https://github.com/Lystic317/lysviewv2.0). Version 1.0.0
-is where CarPlay+ starts: it does CarPlay and the car's state, and nothing else. Version 1.1.0 can use the IHU 3.0's own video decoder; 1.2.0 also lets the driver display's map read its picture (1.2.1: from what the unit's renderer puts on the middle screen). 1.2.2 draws it only while the iPhone guides a route, on an IHU 3.0.
+is where CarPlay+ starts: it does CarPlay and the car's state, and nothing else. Version 1.1.0 can use the IHU 3.0's own video decoder; 1.2.0 also lets the driver display's map read its picture (1.2.1: from what the unit's renderer puts on the middle screen). 1.2.2 draws it only while the iPhone guides a route, on an IHU 3.0. 1.3.0 adds an experiment: the iPhone's own instrument-cluster picture on the driver display, instead of the copied map, on an IHU 3.0.
 
 What is in it:
 
@@ -18,7 +18,8 @@ What is in it:
   tyres, fuel. The collapsed tile on the head unit's home screen says the same in one line, and the medium tile shows the range, the
   car's state, CarPlay's state and one button that opens CarPlay.
 * **Settings** for CarPlay.
-* **Driver display** (experimental): the next turn of Apple Maps or Google Maps on the display behind the wheel. Off at first.
+* **Driver display** (experimental): the next turn of Apple Maps or Google Maps on the display behind the wheel. Off at first. On an IHU
+  3.0, with its own sub-option, it tries to have the iPhone draw its own instrument-cluster picture there directly, instead.
 
 > [!CAUTION]
 > **Installing unofficial software can permanently damage your car's head unit.** This software is provided as is, with no
@@ -54,7 +55,7 @@ pip install ziglang pillow
 python build.py usb AA
 ```
 
-This makes one file, `build/usb/CarPlayPlus_v1.2.2.vbf`.
+This makes one file, `build/usb/CarPlayPlus_v1.3.0.vbf`.
 
 `AA` are the version letters: two capital letters. The car skips a file whose letters it already has, so **use higher ones for
 every new file** (`AB`, `AC`, ... `BA`). Other community apps installed from USB can use the same part number (31667039), so also
@@ -69,7 +70,7 @@ go higher than the letters you used for those.
 
 If the car says *"a newer version is installed"*, build the file again with higher letters.
 
-CarPlay+ has the same package ID (`0x4F4900B9`) as Lysview 0.1.0 and a higher version number (6, shown as 1.2.2), so it replaces an
+CarPlay+ has the same package ID (`0x4F4900B9`) as Lysview 0.1.0 and a higher version number (7, shown as 1.3.0), so it replaces an
 installed Lysview in place. The program inside is still called `Lysview.exe`, because the manifest names it, and the folder of the
 USB stick that holds `car.png` and gets the logs is still called `lysview`.
 
@@ -101,6 +102,7 @@ To have it in the package from the start, put it in `private/car.png` before you
 | Open CarPlay at once | on | In full view with an iPhone connected, CarPlay starts as if the CarPlay card was tapped, also when the iPhone is connected while full view is open. It does not start again by itself after you stopped it or it ended or failed, until the iPhone is connected anew or full view is entered anew |
 | Decoder | The car's | **IHU 3.0 only, not tried in a car yet.** *The car's*: the unit's own decoder and video plane do the picture, under the page, and the processor is left alone; *The processor*: FFmpeg on the processor, as in 1.0.0. The driver display's map works with either: with *The car's* it reads the picture that the unit's renderer shows on the middle screen: the layer of that output that has CarPlay's place and size (found by its registers), at the address of the picture that the chip shows, as 32-bit RGB in rows of 3072 bytes, for reading only and only in RAM outside the display's own picture memory (1.2.1, **not tried in a car yet**: the first car's log has the layer, its three addresses, DSSR, 16 dots of three rows and the colours' averages, which say whether the guess is right; if the 32-bit reading looks wrong, 16-bit RGB565 is used). The decoder's own NV12 address of 1.2.0 is no longer used to draw. A "sharper" picture is larger than the car's decoder is given, so the processor does it. From the next CarPlay on |
 | Driver display | off | **Experimental, not tried in a car yet.** *Probe* only reads and logs (chip, clock, outputs, layers, what the unit's DTD1: driver says), once when CarPlay's picture is there and every 30 s, and writes nothing. *Probe* also logs, with the car's decoder, the renderer's layer and what is in its picture, and where the decoder's own picture lies. *On* draws only while the iPhone guides a route, and otherwise leaves the layer to the car, as when it is off (1.2.2, **not tried in a car yet**): on an IHU 3.0 it reads, from DiPO.exe, the turn-by-turn entity of the phone (`[[0xC9174]+8]`, 1: the iPhone guides, 2: the car's own navigation, 0: none; `re/dim30/turnbyturn.md` of openihu-xc90) about twice a second, only after a second checksum of the code that sets it (FNV-1a over 0x15D00..0x1624C, 0x66BBD1E0) and a shape check of the object, and writes nothing; the log says when it changes, with the screen's owner (0xC9134). Where it is not known (an IHU 3.2, another DiPO.exe) the map is always shown, as in 1.2.1; *Probe* logs the value too. *On* copies the top left of CarPlay's picture, where Apple Maps and Google Maps show the next turn (a guess, 374 x 300 of 748 x 856, `view/display_logic.c`), into the layer of the driver display, and puts back what was there when it is turned off, when CarPlay ends and when CarPlay+ ends. On an IHU 3.0 (R-Car H1) only a layer that passes every check is written: not the 768 x 1024 middle screen, inside the picture memory that DTD1: reports, a sane size and row. Nothing is done on a chip that is not known. On an IHU 3.2 it is Zephyre195's way of drawing |
+| The iPhone's own picture | on (once Driver display is not off) | **1.3.0, experimental, IHU 3.0 only, not tried in a car yet.** Shown under *Driver display* once that is Probe or On. Tries to have the iPhone draw its own instrument-cluster picture straight into the driver display's visible part (448 x 352), instead of the copied map: CarPlay+'s own checksum-gated patches (not a file) make `DiPO.exe` offer a second display and answer the iPhone's request for it. If the iPhone does not ask within 20 seconds of a connection, or anything about it fails, the copied-map way (above) keeps running, and the log says why; on an IHU 3.0 whose `DipoClient.dll` is not the one this was checked against, nothing is touched at all. See "How it works" below for what this release does and does not do yet, and turn this off to go back to the copied map on its own |
 
 The first two count from the next time the iPhone is connected.
 
@@ -114,7 +116,7 @@ Good to know:
 * If the head unit goes down within a minute of the start, the next start leaves the size alone. A tap on the CarPlay card sets it again.
 * The reversing camera, calls and messages of the car come first. CarPlay comes back after them.
 * CarPlay+ keeps the logs of its last runs in its own folder on the head unit. It copies them to a USB stick only if that has a folder
-  called `lysview`, and sends them nowhere. The first line of a log says `CarPlay+ 1.2.2`.
+  called `lysview`, and sends them nowhere. The first line of a log says `CarPlay+ 1.3.0`.
 * You are responsible for driving safely and for the law where you drive.
 
 ## How it works
@@ -133,6 +135,33 @@ the processor decodes that connection and the log says why. A program that ends 
 file (`\Temp\CarPlayPlus-decoder.open`); the next start puts the display back. How it works in detail, and what is not known, is in
 [CarPlay Core's notes](https://github.com/nis057489/Sensus-CarPlay-Core/blob/main/docs/how-it-works.md) ("An IHU 3.0").
 
+### The second screen (experimental, IHU 3.0 only)
+
+The iPhone can draw its own picture for a car's instrument cluster - what CarPlay calls stream type 111 - when a receiver says it has a second
+display. The IHU 3.0's `DiPO.exe` does not say so today, and has no answer for that stream type; this experiment makes it do both, in its own
+memory only, never in a file, and only while the setting is on:
+
+1. **Advertise.** Two single-instruction patches in `DiPO.exe`'s copy of `DipoClient.dll` add a second entry to `/info`'s `displays` list (the
+   driver display's own visible size, 448 x 352) and add `extendedFeatures` to `/info`'s root, the same way the iPhone is told about a second
+   screen on an IHU 3.2 (Zephyre195's `inside.c`/`map.c`) - except the 3.0's library has no function pointer to swap for this, so a `bl`/`b`
+   instruction is redirected to a small cave instead (see `docs/tech.md` for exactly which ones, and how they were checked).
+2. **Answer.** A third patch catches the iPhone's `SETUP` request for stream 111 (if it ever asks: this is still unknown on this protocol
+   version - the log says plainly whether it did, within 20 seconds of each connection), opens a listener with the library's own function,
+   and starts a small reader thread, also injected, that accepts the connection and decrypts what comes in with the library's own AES-CTR
+   cipher (its key is derived the same way the main CarPlay stream's already is; the key itself is never logged).
+3. **Capture.** What is decrypted is counted and written into a small ring in memory. **This release stops here**: nothing decodes or draws
+   that picture yet. A second, fully independent video decoder would need `ihu/h264/h264.c` compiled a second time under its own set of
+   names (its worker threads and small allocator are shared, file-scope state, not safely reentrant) - a larger change than this release
+   makes. Until then, the driver display keeps showing the copied map exactly as 1.2.2 does, and the log says so.
+4. **Fallback, always.** If the iPhone never asks, if any checksum does not match (a `DipoClient.dll` this was not checked against is left
+   untouched), or if `DiPO.exe` or the unit crashes twice in a row right after a connection with the patches in, the second screen turns
+   itself off by itself (a small marker file in CarPlay+'s own `data` folder remembers a crash across a restart) and the copied map keeps
+   working. The three patched words are always put back - between connections, or when `DiPO.exe` is not running - before CarPlay+ ends or
+   the setting is turned off.
+
+**To turn it off:** open Settings, turn *Driver display* off, or leave *Driver display* on and turn off *The iPhone's own picture* under it.
+Either way the driver display goes back to copying the map, exactly as in 1.2.2.
+
 ## Tests
 
 They run on a PC, with stand-ins for the head unit, so they do not show how a real one behaves.
@@ -149,6 +178,7 @@ python tests/test_unit.py
 python tests/test_display.py
 python tests/test_queue.py
 python tests/test_tile.py
+python tests/test_second_ring.py
 ```
 
 `build.py --fake30` makes the program with a stand-in for the unit's filters, which the stories of the car's own decoder in `test_unit.py` use.
