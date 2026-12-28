@@ -18,16 +18,18 @@
  * re/dim30/tools/ss_dis.py; the exact words and how they were read are in docs/tech.md). A DipoClient.dll that does not match is left
  * untouched, and so is anything that is not the IHU 3.0 at all (carplay_dipo_ready() checks that first).
  *
- * SHORTCUT: the actual drawing (CarPlay+ 1.3.0's "Show" stage) is not in this release. A second, truly independent FFmpeg decoder
- * instance - map_video.c's trick on Zephyre's 3.2, which only works there because the hardware OMX decoder it wraps natively
- * supports more than one open component - does not carry over to this project's processor decoder (ihu/h264/h264.c): that file's
- * worker threads, AVCodecContext and its own small allocator are one set of file-scope globals, shared by every caller, not
- * per-instance; a second concurrent stream through it would corrupt the first one as well as itself. Ceiling: the iPhone's picture is
- * captured, decrypted, counted and logged, but never decoded or drawn - the driver display keeps doing exactly what 1.2.2 already
- * does (display.c's own card, copied from the main CarPlay/car-decoder picture) for this release. Upgrade path: compile
- * ihu/h264/h264.c a second time under renamed symbols (the same #define-before-#include trick as map_video.c, one layer deeper),
- * build.py's FF_SOURCES a second time into a second objdir, and wire its h264_got/h264_out into a second video.c copy, fed from
- * second_take() below instead of second_count_only().
+ * The iPhone's own picture is decoded by the same CPU decoder that decodes the main CarPlay picture when the car has none of its own (view/video.c): on
+ * an IHU 3.0 the main picture is normally on the car's own decoder (plane.c, carplay_plane), and then video.c is idle, so the second stream uses it
+ * (video_second_*). A second FFmpeg instance would need its own renamed symbols (ihu/h264/h264.c keeps its threads and allocator in file-scope globals);
+ * this way there is only one, and only one user at a time. The main picture always wins: if it ever needs video.c (the car's decoder did not join,
+ * or is chosen against, or the picture is larger than it is given), video_start takes the decoder over, the next push of the second stream is
+ * refused, and the second stream is not decoded for the rest of that connection: the driver display keeps doing what 1.2.2 did (display.c's own card, copied
+ * from the main picture). display.c draws the decoded picture whole into the driver display's layer (second_live()).
+ *
+ * SHORTCUT: no key picture is asked for. The iPhone sends one at the start of its stream only; if this side starts late (the car's decoder was not showing the
+ * main picture yet and the ring was overrun meanwhile) the stream is given up until the next connection. Ceiling: a second screen that starts a few seconds after
+ * the connection may be missed; upgrade path: keep the last key picture and what follows it while waiting, or ask for a new key picture (SEND_COMMAND has no
+ * verified 3.0 address, see second30.h).
  */
 #include "unit.h"
 #include "second30.h"
@@ -229,6 +231,7 @@ static int install(HANDLE dipo)
   p->reader = at + data + ((u32)second_reader - from);
   wanted_size(&p->width, &p->height, &p->wide_mm, &p->high_mm);
   p->fps = 30;
+  p->on = 1;                                            /* the three hooks do nothing until this is 1; second_beat() writes it again if the setting changes while this is in place */
   fmt(p->uuid, sizeof p->uuid, "b8000000-5056-4932-8000-0000000000c0");      /* "PV" for a second screen, distinct from Zephyre's own b8..b8 */
   p->listener = p->conn = (u32)-1;
   memcpy(mine + data, (const void *)from, code);
@@ -271,10 +274,13 @@ static int install(HANDLE dipo)
   return 1;
 }
 
+static void stop_decoding(const char *why);
+
 /* ---- uninstall: the three sites first (making the cave unreachable), only then the free-tail thunks and this block's memory - the
  * order the plan asks for ("never leave a cave reachable after freeing its memory"). ---- */
 static void uninstall(HANDLE dipo)
 {
+  stop_decoding("the second screen is taken out of DiPO.exe");
   if (patched) {
     u32 w;
     w = S30_HOOK1_WORD; poke_code(dipo, lib + S30_HOOK1_SITE, &w, 4);
@@ -289,21 +295,90 @@ static void uninstall(HANDLE dipo)
   there = 0; ring_at = 0;
 }
 
-/* ---- the host side's reading of the ring: frame bytes and counts only (Stage "Show" is not wired to a decoder this release - see
- * this file's own header comment). Pure enough to test on a PC: tests/test_second30.py builds the same {length,kind,data} records
- * by hand and checks this exact extraction loop's shape without any Windows or DiPO.exe dependency. ---- */
+/* ---- the host side's reading of the ring, and the decoder it feeds. second_ring.c has what needs no unit (whether a record is whole, the settings' units). ---- */
 static u8 *record;
-static u32 at_ring, frames, pictures;
-static int over;
+static u32 at_ring, frames;
+static int over;                                       /* 1: the stream is given up for this connection, whatever the reason (said once) */
+static volatile int decoding;                          /* 1: video.c has been started for the second stream, and not stopped */
+static int need_key;                                   /* only a whole picture helps: the stream begins with one, and nothing is asked for again */
+static h264_sps shape;
+static u32 reported, reported_pictures, reported_drawn, decoded_from, told_wait;
+static volatile u32 drawn;
 
-static void second_count(const u8 *p, u32 n, u32 kind)      /* Stage "Show": nothing is decoded or drawn yet; see this file's header comment */
+static void give_up(const char *why)
+{
+  if (!over) LOG("[second] the iPhone's own picture is not decoded for the rest of this connection: %s", why);
+  over = 1;
+}
+
+static void stop_decoding(const char *why)
+{
+  if (!decoding) return;
+  decoding = 0;
+  video_second_stop();
+  LOG("[second] the iPhone's own picture is not decoded any more: %s (%u pictures decoded, %u drawn)", why, video_second_pictures - decoded_from, drawn);
+}
+
+/* what the car's decoder is doing with the main picture says whether this may start: the car's own decoder has it (carplay_plane) and video.c is idle */
+static int may_start(void)
+{
+  if (carplay_plane && video_second_free()) return 1;
+  if (carplay_w && !carplay_plane && !decoding) give_up("the main picture is decoded by the processor (the car's decoder is not in use): the copied card is used");
+  return 0;
+}
+
+static int begin_decoding(const h264_sps *s)
+{
+  if (!video_second_start((s->width + 15) & ~15, (s->height + 15) & ~15, 0, 0, s->width, s->height)) {
+    give_up("the processor's decoder is the main picture's");
+    return 0;
+  }
+  shape = *s; decoding = 1; need_key = 1; reported = GetTickCount(); decoded_from = reported_pictures = video_second_pictures; reported_drawn = drawn = 0;
+  LOG("[second] decoding the iPhone's own picture: %dx%d, profile %d, level %d", s->width, s->height, s->profile, s->level);
+  return 1;
+}
+
+static void lost_decoder(void)                         /* video.c is the main picture's now: the second stream is not decoded for the rest of this connection */
+{
+  give_up("the main picture is decoded by the processor now: the copied card is used");
+  stop_decoding("the main picture took the decoder");
+}
+
+static int right_size(const h264_sps *s) { return s->width >= 16 && s->height >= 16 && s->width <= 1280 && s->height <= 1024; }
+
+static void second_settings(const u8 *a, u32 n, u32 now)      /* an "avcC" record: the stream's settings */
+{
+  static u8 units[SECOND_SETTINGS + 64];
+  u32 m = 0, sps_n = 0;
+  const u8 *sps = 0;
+  h264_sps s;
+  char h[120];
+  LOGD("[second] settings, %u bytes: %s", n, hex_text(h, sizeof h, a, n, 38));
+  if (!second_avcc_units(a, n, units, sizeof units, &m, &sps, &sps_n) || !h264_read_sps(&s, sps, sps_n) || !right_size(&s)) { LOGE("[second] settings that cannot be read, or a picture that cannot be shown"); return; }
+  if (!decoding || s.width != shape.width || s.height != shape.height) { if (!begin_decoding(&s)) return; }
+  if (!video_second_push(units, m, now, 1)) lost_decoder();
+}
+
+static void second_picture(u8 *p, u32 n, u32 now)
 {
   h264_info i;
-  if (kind != SECOND_OP_PICTURE) return;
-  set_start_codes((u8 *)p, n);
+  if (!decoding) return;
+  set_start_codes(p, n);
   h264_look(&i, p, n);
-  frames++;
-  if (i.starts && !i.bad) pictures++;
+  if (!i.starts || i.bad) return;
+  if (i.sps) {                                         /* settings in the picture itself: the size may have changed */
+    h264_sps s;
+    if (h264_read_sps(&s, i.sps, i.sps_bytes) && right_size(&s) && (s.width != shape.width || s.height != shape.height)) { if (!begin_decoding(&s)) return; }
+  }
+  if (need_key && !(i.types & 1 << 5)) return;
+  need_key = 0; frames++;
+  if (!video_second_push(p, n, now, i.body == ~0u)) lost_decoder();
+}
+
+static void second_take_record(u8 *p, u32 n, u32 kind)
+{
+  u32 now = GetTickCount();
+  if (kind == SECOND_OP_SETTINGS) second_settings(p, n, now); else if (kind == SECOND_OP_PICTURE) second_picture(p, n, now);
 }
 
 static int from_ring(u8 *to, u32 from, u32 n)
@@ -313,17 +388,29 @@ static int from_ring(u8 *to, u32 from, u32 n)
   return first == n || peek(ring_at, to + first, n - first);
 }
 
+/* Takes the records that are there, as far as the decoder has room. Before the main picture is on the car's decoder they wait in the ring (it holds 384 KB), as the
+ * cluster's picture is small, and nothing is lost unless that takes long. */
 static void second_take(u32 put)
 {
   if (!record && !(record = ihu_alloc(SECOND_ROOM + 8))) return;
   while (at_ring != put && !over) {
     u32 head2[2], whole = 0;
+    if (decoding && !video_second_owns()) { lost_decoder(); return; }
+    if (!decoding && !may_start()) { if (!told_wait && !over) { told_wait = 1; LOGD("[second] the iPhone's picture waits until the car's decoder shows the main picture"); } return; }
+    if (decoding && video_room() < 2) return;          /* the decoder has no room: the rest waits in the ring */
     int ok = from_ring((u8 *)head2, at_ring, 8) && second_frame_fits(put - at_ring, head2[0], SECOND_ROOM, SECOND_RING, &whole) && from_ring(record, at_ring + 8, whole);
-    if (!ok) { over = 1; LOGE("[second] too late for a frame: given up until the next connection"); return; }
+    if (!ok) { LOGE("[second] too late for a frame: given up until the next connection"); over = 1; stop_decoding("the ring was overtaken"); return; }
     at_ring += 8 + whole;
-    second_count(record, head2[0], head2[1]);
+    second_take_record(record, head2[0], head2[1]);
   }
 }
+
+int second_live(void)
+{
+  int w, h;
+  return decoding && video_second_owns() && video_second_dims(&w, &h);
+}
+void second_drew(void) { drawn++; }
 
 /* ---- the connection/timeout state machine ---- */
 static int phone_was;
@@ -334,6 +421,7 @@ static second_counters was;
 static void second_beat(void)
 {
   static u32 looked, install_tried;
+  static int on_now;
   u32 now = GetTickCount();
   crash_check_once();
 
@@ -347,14 +435,17 @@ static void second_beat(void)
   setting_was_on = owner_on;
   if (given_up) owner_on = 0;
 
+  if (!phone && phone_was) stop_decoding("the iPhone is gone");
   if (!phone && phone_was && there) uninstall(dipo);    /* the plan's rule: only between connections */
-  if (phone && !phone_was) { connected_since = now | 1; file_mark(L"second-try", owner_on != 0); frames = pictures = 0; at_ring = 0; over = 0; }
+  if (phone && !phone_was) { connected_since = now | 1; file_mark(L"second-try", owner_on != 0); frames = 0; at_ring = 0; over = 0; told_wait = 0; }
   phone_was = phone;
 
-  if (owner_on && phone && !there && (!install_tried || now - install_tried > 2000)) { install_tried = now; install(dipo); }
+  if (owner_on && phone && !there && (!install_tried || now - install_tried > 2000)) { install_tried = now; install(dipo); on_now = 1; }
   if (!owner_on && there && !phone) uninstall(dipo);
+  if (!owner_on) stop_decoding("the setting is off");
+  if (there && patched && owner_on != on_now) { u32 v = (u32)owner_on; on_now = owner_on; poke(there + __builtin_offsetof(second30, on), &v, 4); }
 
-  if (now - looked < 500) return;
+  if (now - looked < (decoding ? 30u : 500u)) return;
   looked = now;
   second_counters is;
   if (!there || !peek(there + __builtin_offsetof(second30, infos), &is, sizeof is)) return;
@@ -366,9 +457,16 @@ static void second_beat(void)
     connected_since = 0;                                /* said once per connection */
   }
   if (is.asked && !was.asked) { LOG("[second] the iPhone asks for its own instrument-cluster picture"); connected_since = 0; }
-  if (is.came != was.came) { u32 start = 0; peek(there + __builtin_offsetof(second30, start), &start, 4); at_ring = start; over = 0; }
-  if (is.came != is.ended) { u32 put = 0; peek(there + __builtin_offsetof(second30, put), &put, 4); second_take(put); }
-  if (frames && frames % 300 == 0) LOGD("[second] %u frames taken from the ring, %u whole pictures among them; no decoder for them yet (see this file's header comment)", frames, pictures);
+  if (is.came != was.came) { u32 start = 0; peek(there + __builtin_offsetof(second30, start), &start, 4); stop_decoding("a new stream begins"); at_ring = start; over = 0; told_wait = 0; }
+  u32 put = at_ring;
+  if (is.came != 0 && peek(there + __builtin_offsetof(second30, put), &put, 4)) second_take(put);
+  if (is.came == is.ended && is.came != 0 && (at_ring == put || over)) stop_decoding("the stream has ended");
+  if (decoding && now - reported >= 10000) {
+    unsigned made = video_second_pictures;
+    LOG("[second] in ten seconds: %u pictures decoded, %u drawn; %u in all", made - reported_pictures, drawn - reported_drawn, made);
+    reported = now; reported_pictures = made; reported_drawn = drawn;
+  }
+  if (frames && frames % 300 == 0) LOGD("[second] %u pictures given to the decoder", frames);
   was = is;
 }
 
@@ -376,7 +474,7 @@ static DWORD second_worker(void *unused)
 {
   (void)unused;
   touch_stack(2);
-  for (;;) { second_beat(); Sleep(200); }
+  for (;;) { second_beat(); Sleep(decoding ? 20 : 200); }
   return 0;
 }
 

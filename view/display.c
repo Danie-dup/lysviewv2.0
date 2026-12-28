@@ -424,9 +424,11 @@ static int video_copy(const video_pic *vp, const dim_rect *c, u8 *out, rgb_layou
   return bpp[pick];
 }
 
+static int own_picture;                                /* 1: the iPhone's own instrument-cluster picture (second30.c, decoded by video.c) is what is drawn, whole, in place of the copied card */
 static unsigned latest(void)                           /* a number that changes with each new picture */
 {
   g30_picture g;
+  if (own_picture) return video_second_pictures;
 #if DIM_NV12
   return carplay_plane ? (graph30_picture(&g) ? g.number : 0) : video_pictures;
 #else
@@ -458,6 +460,23 @@ static int card_fetch(unsigned *number)                /* 1: a new card, 0: as i
   const int plane = carplay_plane;
   const unsigned seen = latest();
   memset(&vp, 0, sizeof vp);
+  if (own_picture) {                                   /* the iPhone decided what to show: all of it, the card is the picture */
+    if (!video_second_dims(&pw, &ph)) return -1;
+    dim_rect whole = { 0, 0, pw & ~1, ph & ~1 };
+    if (whole.w < 2 || whole.h < 2) return -1;
+    u32 want = (u32)whole.w * (u32)whole.h / 2 * 3;
+    if (want > card_room) {
+      if (card_cur) ihu_free(card_cur);
+      if (card_tmp) ihu_free(card_tmp);
+      card_cur = ihu_alloc(want); card_tmp = ihu_alloc(want); card_room = card_cur && card_tmp ? want : 0; card_dim.w = 0;
+      if (!card_room) { LOGE("[dim] no memory for the card"); return -1; }
+    }
+    if (!video_second_crop(0, 0, whole.w, whole.h, card_tmp, card_room, number)) return -1;
+    if (card_dim.w == whole.w && card_dim.h == whole.h && !card_bpp && !memcmp(card_cur, card_tmp, want)) return 0;
+    u8 *old = card_cur;
+    card_cur = card_tmp; card_tmp = old; card_dim = whole; card_bpp = 0;
+    return 1;
+  }
 #if DIM_NV12
   int rows = 0;
   g30_picture g = { 0 };
@@ -736,7 +755,7 @@ static void draw_loop(int *end)
   u32 before[MOST_PLANES] = { 0 }, began = GetTickCount(), since = began, guide_at = 0, drawn = 0, changed = 0, spent = 0, number = 1, last = 0, cost = 0, shown = 0, fetched = 0, fetch_at = 0;
   int have_card = 0, guide = -2, barred = 0, unknown = 0;      /* guide: carplay_guiding() last, -2: not asked yet. barred: the bars were begun, in the first run of drawing only. unknown: said so */
   ready_plane = -1;
-  card_dim.w = 0;
+  card_dim.w = 0; own_picture = 0;
   pattern_until = 0; checks = same = over = 0;
   if (!chip->zephyre) {                                /* the unit's own driver must say the same of its picture memory as the table does, or nothing is drawn */
     u32 base = 0, size = 0;
@@ -748,6 +767,12 @@ static void draw_loop(int *end)
   for (;;) {
     u32 t = GetTickCount();
     if (wanted != DISPLAY_DRAW) break;
+    int own = second_live();                           /* the iPhone's own picture is decoded: it is drawn, and the copied card (and whether the iPhone guides) does not matter */
+    if (own != own_picture) {
+      own_picture = own; have_card = 0; fetched = 0; fetch_at = 0; shown = 0; number++; ready_plane = -1; card_dim.w = 0;
+      if (own) { int w = 0, h = 0; video_second_dims(&w, &h); LOG("[dim] the iPhone's own picture is drawn: %dx%d, whole, into the part of the layer that is seen", w, h); }
+      else LOG("[dim] the iPhone's own picture is not there any more: the copied card again, while the iPhone guides");
+    }
     if ((int)(t - guide_at) >= 0) {                    /* twice a second: does the iPhone guide a route? */
       int g = carplay_guiding();
       guide_at = t + GUIDE_MS;
@@ -758,7 +783,7 @@ static void draw_loop(int *end)
       if (g == 0) pattern_until = 0;
       guide = g < 0 ? -1 : g;
     }
-    if (!guide) {                                      /* not guiding: nothing of ours is on the display, and nothing is read */
+    if (!guide && !own_picture) {                      /* not guiding: nothing of ours is on the display, and nothing is read */
       if (buffers || aside.on) put_back();
       Sleep(50);
       continue;
@@ -797,6 +822,7 @@ static void draw_loop(int *end)
         if (!make_ready(&p[i])) continue;
         aside_show(&p[i]);
         shown = number; drawn++; cost = GetTickCount() - s; spent += cost;
+        if (own_picture) second_drew();
         continue;
       }
       if (chip->zephyre && aside_never == 0 && p[i].kind == ARGB8888 && !chip->group_off[p[i].out]) continue;      /* just given back: look again */
@@ -822,7 +848,8 @@ static void draw_loop(int *end)
       if (c >= 0) go_over(&p[i], buffer[other ? b : c].va);
       check_back(&p[i], buffer[other ? c : b].va, "written");
       buffer[b].stamp = number;
-      drawn++; cost = GetTickCount() - s; spent += cost;      /* never more than half of the time: the middle screen comes first */
+      drawn++; cost = GetTickCount() - s; spent += cost;
+      if (own_picture) second_drew();      /* never more than half of the time: the middle screen comes first */
     }
     Sleep(10);
   }
