@@ -25,9 +25,10 @@ What is in it:
 > warranty. You use it entirely at your own risk, and the authors accept no responsibility for any damage.
 >
 > On an **IHU 3.0** CarPlay in full view has run in one car, for over two hours, with some gaps of about two seconds. That unit has no
-> decoder for apps, so the video is decoded on the processor there. Version 1.0.0 as a whole has not been tried in a car yet. The
-> driver display and the way the ring of pictures is read without gaps have not been tried in a car either. **The car's own decoder
-> (1.1.0, the default on an IHU 3.0) has run only in PC tests and, in another form, in a test app of others, not in this form in a car.** If it does not
+> decoder for apps, so the video is decoded on the processor there. In one car with an IHU 3.0 (an XC90 of 2017): 1.0.0
+> opened CarPlay by itself, showed the car's state, and drew the map on the driver display with the processor's decoder; **1.1.0's car's own decoder
+> showed CarPlay smoother than the processor, with no errors** (361 pictures in, 361 out). The driver display's map from the car's decoder (1.2.0) has
+> not been tried in a car yet. If the car's decoder does not
 > work, choose *The processor* under *Decoder* in the settings. If it will not even join, CarPlay+ says why in its log and does that itself.
 
 > [!IMPORTANT]
