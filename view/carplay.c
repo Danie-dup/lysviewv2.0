@@ -22,6 +22,7 @@ static volatile int wanted, full, new_size, presses, ending;      /* from the pa
 
 /* ---- DiPO.exe's memory. It is always loaded at 0x10000 ---- */
 enum { CODE = 0x1E000, CODE_BYTES = 0x1A000 };         /* the functions that are checksummed, same region on every unit so far */
+enum { APP_CODE = 0x15D00, APP_WORDS = 339 };          /* AppState::notifyModesChanged of a 3.0, which writes the turn-by-turn entity: checksummed once more before that is read */
 
 /* One head-unit's DiPO.exe: the checksum of its code, and what differs in it from the others. All of it was read out of that unit's
  * own DiPO.exe. The other offsets (+0x.. below) are the same in both. */
@@ -41,11 +42,12 @@ typedef struct {
   u32 terms;                                           /* offset in what `screen` leads to: how the car has the screen now, see let_go(); 0: not needed */
   u32 dll, list;                                       /* DiPO.exe's pointer to dipo_command_request_ui in DipoClient.dll, and how far behind that the list in told_first() is; 0: not needed */
   int plane;                                           /* 1: an IHU 3.0, whose own decoder (DirectShow, plane.c) may be used. Only if libomxr_core.dll is not there, see no_omx() */
+  u32 app, owner, app_sum;                             /* carplay_guiding(): the global that points to AppState (turn-by-turn entity at +8), the screen owner's global, FNV-1a over [APP_CODE, +APP_WORDS words); 0: not known on this unit */
 } unit_desc;
 
 static const unit_desc units[] = {
-  { "IHU 3.2", 0x4971FD1Fu, 0xC2ADC, 0xD038C, 0xD0390, 0xD0398, 0xD03A8, 0xD03AC, 0xD03B9, 0xD03BC, 0xD03ED, 0x2C, 0x3C, 6, 3, 0, 0, 0, 0 },
-  { "IHU 3.0", 0xD9E75D0Du, 0xBBA60, 0xC9150, 0xC9154, 0xC915C, 0xC916C, 0xC9170, 0xC917D, 0xC9180, 0xC91B1, 0x24, 0x34, 4, 2, 8, 0xB810C, 0x1E8E8, 1 },      /* it knows only 0 to 4, and drops the rest */
+  { "IHU 3.2", 0x4971FD1Fu, 0xC2ADC, 0xD038C, 0xD0390, 0xD0398, 0xD03A8, 0xD03AC, 0xD03B9, 0xD03BC, 0xD03ED, 0x2C, 0x3C, 6, 3, 0, 0, 0, 0, 0, 0, 0 },
+  { "IHU 3.0", 0xD9E75D0Du, 0xBBA60, 0xC9150, 0xC9154, 0xC915C, 0xC916C, 0xC9170, 0xC917D, 0xC9180, 0xC91B1, 0x24, 0x34, 4, 2, 8, 0xB810C, 0x1E8E8, 1, 0xC9174, 0xC9134, 0x66BBD1E0u },      /* it knows only 0 to 4, and drops the rest */
 };
 static const unit_desc *unit;                          /* the row that matched this unit's DiPO.exe; set by known() */
 #define STATUS   (unit->status)
@@ -140,6 +142,33 @@ static int known(void)
   unit = 0;
   LOGE("[car] this DiPO.exe is another one: %x. Nothing is changed", sum);
   return LINK_OTHER;
+}
+
+/* ---- does the iPhone guide a route? A 3.0's DiPO.exe keeps what the phone said in its modes callback in an object (AppState) that a global points to: the int32 at +8 is the
+ * turn-by-turn entity, 1: the iPhone (the controller) guides, 2: the car's own navigation, 0: none (re/dim30/turnbyturn.md). Only read, never written. ---- */
+int carplay_guiding(void)                              /* -1: not known (any other unit, another code, an object that does not look right, no read), 0: not guiding, 1: the iPhone guides */
+{
+  static HANDLE checked;                               /* the DiPO.exe whose code was checksummed; a new program has a new handle */
+  static int code_ok, last = -2;                       /* last: what was logged: -1, or the entity */
+  u32 o[7], at, sum = 0x811C9DC5u;
+  int now = -1;
+  if (!unit || !unit->app || !dipo || !read_memory) return -1;
+  if (checked != dipo) {
+    u32 code[APP_WORDS];
+    if (!peek(APP_CODE, code, sizeof code)) return -1; /* it may be there next time */
+    for (int i = 0; i < APP_WORDS; i++) sum = (sum ^ code[i]) * 0x01000193u;
+    checked = dipo; code_ok = sum == unit->app_sum; last = -2;
+    if (!code_ok) LOG("[car] the code at %x that notes what the phone guides is another one: %x, not %x. Whether the iPhone guides is not read", APP_CODE, sum, unit->app_sum);
+  }
+  if (code_ok && peek(unit->app, &at, 4) && at >= 0x10000 && at < 0x80000000u && !(at & 3) && peek(at, o, sizeof o)      /* the pointer is read again each time: it is 0 before DiPO.exe has a controller */
+      && o[0] <= 2 && o[1] <= 2 && o[2] <= 2 && (int)o[3] >= -1 && (int)o[3] <= 2 && o[4] && o[5])
+    now = (int)o[2];
+  if (now != last) {
+    last = now;
+    if (now < 0) LOG("[car] whether the iPhone guides cannot be read now");
+    else LOG("[car] the iPhone's turn-by-turn entity is %d (%s); the screen's owner is %u (1: the iPhone)", now, now == 1 ? "the iPhone guides" : now == 2 ? "the car's own navigation" : "none", word(unit->owner));
+  }
+  return now < 0 ? -1 : now == 1;
 }
 
 /* ---- the call that the menu makes. The menu's programs call each other through shared memory: a number of the function and its

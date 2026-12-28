@@ -42,7 +42,7 @@ Item {
                 x: 28; width: parent.width - 28 - 300; spacing: 2
                 anchors.verticalCenter: parent.verticalCenter
                 Text { text: "Driver display"; color: T.text; font.pixelSize: 28 }
-                Text { width: parent.width; text: "The next turn of the map, behind the wheel. Probe only looks."; color: T.text2; font.pixelSize: 22; wrapMode: Text.WordWrap }
+                Text { width: parent.width; text: "On: the iPhone's map while it guides a route. Probe only looks."; color: T.text2; font.pixelSize: 22; wrapMode: Text.WordWrap }
             }
             Row {
                 anchors.right: parent.right; anchors.rightMargin: 24; anchors.verticalCenter: parent.verticalCenter

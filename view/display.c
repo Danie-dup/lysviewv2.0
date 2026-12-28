@@ -12,7 +12,7 @@
  *
  *   DIM_PROBE: reads and logs only, once when CarPlay's picture is there and every 30 seconds after: PRR, the clock, the outputs, the layers, what the
  *              unit's own driver (DTD1:) says of them, and whether the layers' addresses change. Nothing is written, nowhere.
- *   DIM_ON:    draws the card.
+ *   DIM_ON:    draws the card, while the iPhone guides a route (carplay_guiding): when it does not, the car's own picture is back, as when it is off. Where that is not known, always.
  *
  * With the car's own decoder (an IHU 3.0, carplay_plane) the picture is not the program's. Run 5 showed that the decoder's own buffer (graph30_picture) is not linear NV12 (it
  * is noise read so), so the card is cut out of what the unit's renderer puts on the middle screen: the layer of that output that has CarPlay's place and size, whose picture
@@ -27,7 +27,7 @@
 volatile int display_state;                            /* DISPLAY_... */
 
 enum { PRR_PAGE = 0xFF000000, PRR_AT = 0x44 };
-enum { MOST_PLANES = 16, MOST_BUFFERS = 12, PICTURE_MS = 200, PROBE_MS = 30000, WATCH_MS = 100, FULL_EVERY = 20, SEEN = 30 };
+enum { MOST_PLANES = 16, MOST_BUFFERS = 12, PICTURE_MS = 200, GUIDE_MS = 500, PROBE_MS = 30000, WATCH_MS = 100, FULL_EVERY = 20, SEEN = 30 };
 #define DTD_FB_INFO 0x80000058u                        /* DDI_Get_Fb_Info: out {base, size} of the picture memory */
 #define DTD_PLANE 0x80000074u                          /* in: a layer's number 1 to 8; out: DSXR, DSYR, MWR, DSA0R, DSA1R */
 #define DTD_REG_READ 0x8000000Cu                       /* DDI_Input_Reg: in: a number in the driver's register table; out: its value. 0x80000004 and 08 WRITE: never used */
@@ -733,11 +733,11 @@ static void put_back(void)
 static void draw_loop(int *end)
 {
   static plane p[MOST_PLANES];
-  u32 before[MOST_PLANES] = { 0 }, began = GetTickCount(), drawn = 0, changed = 0, spent = 0, number = 1, last = 0, cost = 0, shown = 0, fetched = 0, fetch_at = 0;
-  int have_card = 0;
+  u32 before[MOST_PLANES] = { 0 }, began = GetTickCount(), since = began, guide_at = 0, drawn = 0, changed = 0, spent = 0, number = 1, last = 0, cost = 0, shown = 0, fetched = 0, fetch_at = 0;
+  int have_card = 0, guide = -2, barred = 0, unknown = 0;      /* guide: carplay_guiding() last, -2: not asked yet. barred: the bars were begun, in the first run of drawing only. unknown: said so */
   ready_plane = -1;
   card_dim.w = 0;
-  pattern_until = began + 6000; checks = same = over = 0;
+  pattern_until = 0; checks = same = over = 0;
   if (!chip->zephyre) {                                /* the unit's own driver must say the same of its picture memory as the table does, or nothing is drawn */
     u32 base = 0, size = 0;
     if (!driver_window(&base, &size)) { *end = DISPLAY_NONE; return; }
@@ -748,10 +748,25 @@ static void draw_loop(int *end)
   for (;;) {
     u32 t = GetTickCount();
     if (wanted != DISPLAY_DRAW) break;
+    if ((int)(t - guide_at) >= 0) {                    /* twice a second: does the iPhone guide a route? */
+      int g = carplay_guiding();
+      guide_at = t + GUIDE_MS;
+      if (g < 0 && !unknown) { unknown = 1; LOG("[dim] whether the iPhone guides is not known here: the map is always shown"); }
+      if (g == 0 && guide != 0) LOG("[dim] the iPhone does not guide a route: the car's own picture is back");
+      if (g != 0 && guide == 0) { LOG("[dim] the iPhone guides a route: the map is drawn"); since = t; have_card = 0; fetched = 0; fetch_at = 0; shown = 0; number++; ready_plane = -1; }      /* again, from a new look */
+      if (g != 0 && !barred) { barred = 1; pattern_until = t + 6000; since = t; }      /* the bars, the first time only */
+      if (g == 0) pattern_until = 0;
+      guide = g < 0 ? -1 : g;
+    }
+    if (!guide) {                                      /* not guiding: nothing of ours is on the display, and nothing is read */
+      if (buffers || aside.on) put_back();
+      Sleep(50);
+      continue;
+    }
     if (!clock_runs()) { Sleep(200); continue; }       /* the display unit has no clock: it is not read */
     int n = planes(p, 0), there = 0;
     for (int i = 0; i < n; i++) there |= !p[i].middle && p[i].kind && !(p[i].hidden && aside_never);
-    if (!there && t - began > 2000) { LOG("[dim] no layer that may be drawn in: nothing is drawn"); *end = DISPLAY_NONE; break; }
+    if (!there && t - since > 2000) { LOG("[dim] no layer that may be drawn in: nothing is drawn"); *end = DISPLAY_NONE; break; }
     if (fetched != latest() && t - fetch_at >= PICTURE_MS && t - last >= 2 * cost) {      /* at most five a second, and only if the picture is a new one */
       unsigned at_number = 0;
       fetch_at = t;
@@ -930,6 +945,7 @@ static void probe_memory(const plane *p, int n)        /* what a layer that may 
 static void probe_report(int full)
 {
   static plane p[MOST_PLANES];
+  LOG("[dim] the iPhone guides a route: %d (1 yes, 0 no, -1 not known here)", carplay_guiding());
   if (!full) { say_changes(); return; }
   LOG("[dim] ---- probe ---- the display library of a 3.2: %s, the unit's memory: %s", LoadLibraryW(L"libomxr_core.dll") ? "there" : "not there", memory ? "there" : "not there");
   if (!identify()) return;                             /* PRR again; the chip does not change */

@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 STORIES = ["show", "small", "menu", "jam", "silent", "nothing", "gone", "stale", "other", "closed", "refused", "back", "busy", "chosen", "words", "leave", "own", "faster", "clock", "swipes", "broken", "early", "again", "replug", "handed", "nolist"]
 STORIES += [s + "@3.0" for s in STORIES] + ["soft@3.0", "hurt@3.0", "lag@3.0", "late@3.0", "slow", "slow@3.0", "race", "race@3.0", "race2@3.0", "quick", "quick@3.0", "steady@3.0"]
-PLANE_STORIES = ["plane", "covered", "coveredlong", "notjoined", "nokey", "opening", "playerless", "planecpu", "planebroken", "planedim", "planeprobe"]      # the car's own decoder, on a 3.0 that has no libomxr_core.dll
+PLANE_STORIES = ["plane", "covered", "coveredlong", "notjoined", "nokey", "opening", "playerless", "planecpu", "planebroken", "planedim", "planeprobe", "planeguide", "planeidle", "planesum"]      # the car's own decoder, on a 3.0 that has no libomxr_core.dll
 STORIES += [s + "@3.0" for s in PLANE_STORIES]              # the same with the other known unit, and its own: no decoder library
 if len(sys.argv) < 2 or sys.argv[1] not in STORIES:
     with ThreadPoolExecutor(min(len(STORIES), os.cpu_count() or 1)) as pool:       # each story is a program of its own
@@ -31,7 +31,8 @@ from unicorn.arm_const import *  # noqa: E402, F403
 
 (STORY, _, MODEL), VERBOSE = sys.argv[1].partition("@"), "-v" in sys.argv
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PLANE = STORY in ("plane", "covered", "coveredlong", "notjoined", "nokey", "opening", "playerless", "planecpu", "planebroken", "planedim", "planeprobe")
+PLANE = STORY in PLANE_STORIES
+DIM_STORIES = ("planedim", "planeprobe", "planeguide", "planeidle", "planesum")      # the driver display has the unit's memory and a chip (Phys)
 PKG = os.path.join(ROOT, "build", "fake30" if PLANE else "", "pkg")
 UNIT = os.path.join(ROOT, "build", "test", sys.argv[1])
 HOME = "\\HDD3\\Qt\\0x000000B9\\"
@@ -275,7 +276,7 @@ def on_call(_uc, at, _size, _):
         name, w, how = wstr(arg(0)), arg(1) & 0x40000000, arg(4)
         p = "" if name == "DTD1:" else changes(name) if w else real(name)
         try:
-            r = handle("dtd") if name == "DTD1:" and STORY in ("planedim", "planeprobe") else handle(open(p, "rb" if not w else "r+b" if how == 3 or how == 4 and os.path.exists(p) else "w+b"))      # DTD1: the unit's display driver
+            r = handle("dtd") if name == "DTD1:" and STORY in DIM_STORIES else handle(open(p, "rb" if not w else "r+b" if how == 3 or how == 4 and os.path.exists(p) else "w+b"))      # DTD1: the unit's display driver
         except OSError: r, last_error = 0xFFFFFFFF, 2
     elif n == "ReadFile": d = files[arg(0)].read(arg(2)); uc.mem_write(arg(1), d); w32(arg(3), len(d)); r = 1
     elif n == "WriteFile": files[arg(0)].write(bytes(uc.mem_read(arg(1), arg(2)))); w32(arg(3), arg(2)); r = 1
@@ -315,7 +316,7 @@ def on_call(_uc, at, _size, _):
     elif n in ("CeSetThreadPriority", "AddVectoredExceptionHandler"): r = 1
     elif n == "LoadLibraryW": r = 0 if (REAL or PLANE) and wstr(arg(0)) == "libomxr_core.dll" else handle(wstr(arg(0)))
     elif n == "GetProcAddressW": r = stub(wstr(arg(1)))
-    elif n == "LoadKernelLibrary": r = handle("PhysicalMemory.dll") if STORY in ("planedim", "planeprobe") else 0
+    elif n == "LoadKernelLibrary": r = handle("PhysicalMemory.dll") if STORY in DIM_STORIES else 0
     elif n == "KernelLibIoControl": r = Phys.control()
     elif n == "DeviceIoControl" and files.get(arg(0)) == "dtd":      # the unit's display driver, DTD1:, says where its picture memory is
         assert arg(1) in (0x80000058, 0x80000074, 0x8000000C), "DTD1: is only asked for its window, and by the probe for a layer's registers and the register table (which this stand-in has as zeros)"
@@ -472,6 +473,7 @@ class Car:
     STATUS, GLOBALS, AT_TOLD, AT_SETTINGS, OTHER = (0xBBA60, 0xC9150, 0x24, 0x34, 4) if MODEL else (0xC2ADC, 0xD038C, 0x2C, 0x3C, 6)
     never, relaxed = False, 0                                                                   # how often the car has allowed the phone to take the screen, unasked by the menu
     CODE_IN_DLL, DLL_LIST, LISTED_TOLD = 0x220000, 0x220000 + 0x1E8E8, 0x206000     # a 3.0's list of what its iPhones were told
+    APP_GLOBAL, OWNER, APP, APP_CODE, APP_SUM = 0xC9174, 0xC9134, 0x207000, 0x15D00, 0x66BBD1E0        # a 3.0's AppState: the global that points to it, the screen's owner, the object (+8: who guides), the code that is checksummed again, its sum
     SESSION, ASK_KIND, ASK, ASK_NOT, STREAM = GLOBALS + 4, GLOBALS + 0xC, GLOBALS + 0x2D, GLOBALS + 0x30, GLOBALS + 0x61
     UNIT, OURS = (748, 480, 134, 86, 8, 60), (748, 856, 134, 153, 8, 30)
     mem, lives, written, says, asked_menu, asked_phone, fingers, sent, lost = bytearray(HIGH), True, [], [], [], [], [], [], 0
@@ -489,6 +491,11 @@ class Car:
         for i in range(0x1A000 // 4 - 1): total = total * 0x01000193 & 0xFFFFFFFF                      # its code is zeros here, and a last word that makes the sum right
         target = 0xD9E75D0D if MODEL else 0x4971FD1F
         c.put(0x38000 - 4, total ^ (target * pow(0x01000193, -1, 1 << 32) & 0xFFFFFFFF) if STORY != "other" else 1)
+        if MODEL:                                                                                    # the second checksum, of the code that notes who guides; zeros, and a last word that makes the sum right (planesum: another)
+            total = 0x811C9DC5
+            for i in range(338): total = total * 0x01000193 & 0xFFFFFFFF
+            c.put(c.APP_CODE + 339 * 4 - 4, total ^ (c.APP_SUM * pow(0x01000193, -1, 1 << 32) & 0xFFFFFFFF) if STORY != "planesum" else 1)
+            c.put(c.APP_GLOBAL, c.APP); c.put(c.OWNER, 1); c.put(c.APP, 0, 0, 1, 0xFFFFFFFF, 0x300000, 0x300004, 0)       # the iPhone guides, and has the screen; speech mode -1, and two pointers
         c.put(c.STATUS, c.OTHER); c.put(c.GLOBALS, c.CLIENT); c.put(Car.SESSION, 1); c.put(c.GLOBALS + 0x1C, c.SCREEN, c.INPUT); c.mem[Car.ASK_NOT] = 1
         c.put(c.CLIENT + c.AT_TOLD, 0); c.put(c.CLIENT + c.AT_SETTINGS, c.CLIENT + 0x100); c.put(c.CLIENT + 0x160, *c.UNIT); c.put(c.INPUT + 0xC, 10, 424, 748, 480)
         if MODEL: c.put(0xB810C, c.CODE_IN_DLL); c.put(c.DLL_LIST, 0)
@@ -1411,11 +1418,56 @@ def planedim():
     check("both readings are logged with their averages when it turns to the other", len(re.findall(r"the card \(748 x 588 at 0,40\) as (?:32|16)-bit dots: averages", the_log())) == 3, re.findall(r".*the card \(748.*", the_log()))
 
 
+def guided(n):
+    """who guides, as DiPO.exe notes it (0: no one, 1: the iPhone, 2: the car's own navigation)"""
+    Car.put(Car.APP + 8, n)
+
+
+def planeguide():
+    """the driver display on, and the iPhone guides, then does not, then does again: drawn, the car's own picture back, drawn again but not with the bars"""
+    Phys.setup(); connected(); press(26, 2); live(); advance(1500)
+    layer = lambda: (u32(Phys.DU + 0x120), u32(Phys.DU + 0x124))
+    bars = lambda: Phys.dot(u32(Phys.DU + 0x120), 100, 240) == 0xFFFFFF00
+    check("the iPhone guides: the layer is led to ours and the bars are on it", 0x7C000000 <= layer()[0] < 0x7C300000 and until(bars, 500) and "the iPhone's turn-by-turn entity is 1 (the iPhone guides); the screen's owner is 1" in the_log(), (hex(layer()[0]), re.findall(r".*turn-by-turn.*", the_log())))
+    guided(0); advance(1500)
+    check("it does not guide any more: the layer's addresses are the car's again, and the log says so", layer() == (0x7B200000, 0x7B400000) and "[dim] the iPhone does not guide a route: the car's own picture is back" in the_log() and "the iPhone's turn-by-turn entity is 0 (none)" in the_log(), (tuple(map(hex, layer())), re.findall(r".*iPhone.*", the_log())))
+    advance(2000); check("and it stays so", layer() == (0x7B200000, 0x7B400000), tuple(map(hex, layer())))
+    guided(1); advance(1500)
+    dot = lambda dx, dy: Phys.dot(u32(Phys.DU + 0x120), 96 + dx, 16 + dy)
+    check("it guides again: the card is drawn, at once and without the bars", 0x7C000000 <= layer()[0] < 0x7C300000 and dot(100, 176) == 0xFFF0F0F0 and dot(350, 176) == 0xFFC03030 and not bars() and "[dim] the iPhone guides a route: the map is drawn" in the_log(), (hex(layer()[0]), hex(dot(100, 176))))
+    advance(6000)
+    check("the bars were not begun a second time: they never ran out", "[dim] the bars are over" not in the_log(), re.findall(r".*bars.*", the_log()))
+    guided(2); advance(1500)
+    check("the car's own navigation guides: not drawn, and the car's own picture is back", layer() == (0x7B200000, 0x7B400000), tuple(map(hex, layer())))
+    check("it is logged when the value changes, not at each look", len(re.findall(r"turn-by-turn entity is", the_log())) == 4 and len(re.findall(r"is another one", the_log())) == 0, re.findall(r".*turn-by-turn.*", the_log()))
+    check("nothing of AppState, its global or the code that is checksummed was written", not [w for w in Car.written if w[0] in (Car.APP_GLOBAL, Car.OWNER) or Car.APP <= w[0] < Car.APP + 28 or Car.APP_CODE <= w[0] < Car.APP_CODE + 339 * 4], Car.written)
+
+
+def planeidle():
+    """the driver display on, and the iPhone does not guide from the start: nothing is drawn, and nothing of the display is touched; it guides, and the bars come"""
+    Phys.setup(); connected(); guided(0); press(26, 2); live(); advance(4000)
+    layer = lambda: (u32(Phys.DU + 0x120), u32(Phys.DU + 0x124))
+    check("not guiding: no layer is led anywhere, no memory is taken, and no layer is looked for", layer() == (0x7B200000, 0x7B400000) and not [m for m in Phys.maps if 0x70000000 <= m[0] < 0x80000000] and "has a picture at" not in the_log() and "no layer that may be drawn in" not in the_log(), (tuple(map(hex, layer())), Phys.maps))
+    guided(1); advance(1500)
+    check("it guides: the layer is led to ours, with the bars first", 0x7C000000 <= layer()[0] < 0x7C300000 and until(lambda: Phys.dot(u32(Phys.DU + 0x120), 100, 240) == 0xFFFFFF00, 500), tuple(map(hex, layer())))
+
+
+def planesum():
+    """the code that notes who guides is not the known one: it is not read, and the map is always drawn, as before; the log says so once"""
+    Phys.setup(); connected(); press(26, 2); live(); advance(3000)
+    log = the_log()
+    check("the other code is logged, once", len(re.findall(r"\[car\] the code at 15d00 that notes what the phone guides is another one", log)) == 1 and "turn-by-turn entity" not in log, re.findall(r".*(?:another one|turn-by-turn).*", log))
+    check("whether the iPhone guides is not known: the map is drawn, and the log says so once", len(re.findall(r"whether the iPhone guides is not known here: the map is always shown", log)) == 1 and 0x7C000000 <= u32(Phys.DU + 0x120) < 0x7C300000, (hex(u32(Phys.DU + 0x120)), re.findall(r".*iPhone guides.*", log)))
+    guided(1); advance(1500)
+    check("it is not asked again, with the same DiPO.exe", len(re.findall(r"is another one", the_log())) == 1, re.findall(r".*another one.*", the_log()))
+
+
 def planeprobe():
     """the driver display only looks: the renderer's layer is found and its picture read and logged, the decoder's own address as well; nothing is drawn, nothing is written"""
     Phys.setup(); connected(); press(26, 1); live(); advance(4000)
     log = the_log()
     check("the probe finds the layer and logs it", "[dim] the card is read from layer 4 of output 1 (the middle screen): 748 x 856 at 10,56" in log and "[dim] layer 4: DSA0R 7ad00000 DSA1R 7aa00000 DSA2R 7a700000" in log and "the card is read as 32-bit dots, rows of 3072 bytes" in log, re.findall(r".*\[dim\] (?:the card|layer 4).*", log))
+    check("it logs whether the iPhone guides", "[dim] the iPhone guides a route: 1 (1 yes, 0 no, -1 not known here)" in log, re.findall(r".*iPhone guides.*", log))
     check("it also logs where the decoder's own picture lies", "the decoder's picture" in log and "at 90000000: in RAM, outside the display's picture window" in log and "(after 864 rows of 2048 bytes, a guess for the stream's 864)" in log, re.findall(r".*\[dim\] the decoder.*", log))
     maps = {m for m in Phys.maps if 0x7A000000 <= m[0] < 0x7B000000 or 0x90000000 <= m[0] < 0xA0000000}
     check("only RAM that the pictures are in is mapped, and nothing is written there", maps <= {(b, 0x300000) for b in Phys.VIDEO} | {(b & ~0xFFF, 2048 * 896 * 3 // 2) for b in Plane.BUFFERS} and not Phys.wrote, ([(hex(a), n) for a, n in maps], Phys.wrote[:3]))

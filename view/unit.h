@@ -53,6 +53,7 @@ extern volatile int carplay_size;                      /* 0: the unit's own; 1: 
 extern volatile int carplay_live;                      /* below 0: why it ended */
 extern volatile int carplay_plane;                     /* 1: this picture is the car's own decoder's, on the unit's video plane under the window: nothing is drawn for it */
 extern volatile int carplay_x, carplay_y, carplay_w, carplay_h;      /* where the picture is. carplay_w 0: there is none */
+int carplay_guiding(void);                             /* only an IHU 3.0: 1: the iPhone guides a route, 0: it does not, -1: not known. Reads DiPO.exe, writes nothing */
 void carplay_start(void);
 void carplay_resize(void);                             /* the full size, for the next iPhone that connects; carplay_start does it too */
 void carplay_show(int on);                             /* it is shown whenever the app is in full view, until 0 or until it fails */
