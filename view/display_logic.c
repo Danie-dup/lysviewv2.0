@@ -76,9 +76,10 @@ int plane_accept(const plane_geo *g, int out_class, int out_w, int out_h, u32 lo
 
 /* ---- the card ---- */
 
-/* SHORTCUT: where Apple Maps and Google Maps put the next-turn card in the 748 x 856 picture is a guess (the top left, 374 x 300); measure it from a photo of the
- * car's screen, and add a row for each map app if they differ. */
-static const dim_rect CARD = { 0, 0, 374, 300 };
+/* What goes to the driver display: the map of the 748 x 856 picture as wide as it is, 4:3 like the driver display (640 x 480), from below the top
+ * edge to above the dock (photo of run 7: the dock is the lowest 90 rows). Scaled down to fill the display, like the bars at the start.
+ * SHORTCUT: one place for every map app; a row for each if they differ. */
+static const dim_rect CARD = { 0, 40, 748, 560 };
 
 dim_rect card_crop(int picture_w, int picture_h)
 {

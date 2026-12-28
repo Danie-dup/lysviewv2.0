@@ -29,6 +29,7 @@ Item {
     property bool large: size === 1 || size === 2 // what is wanted
     property bool full: layoutState === 4
     property bool showing: full && live === 2
+    property bool opening: full && live === 1         // the iPhone is asked: the page is not shown, as the phone's first picture may be drawn before `live` says so (run 7)
     property date now: new Date()
     Timer { interval: 2000; repeat: true; triggeredOnStart: true; running: true; onTriggered: plane.now = new Date() }
     Theme { id: theme }
@@ -87,7 +88,7 @@ Item {
 
         Item {
             anchors.fill: parent
-            visible: !plane.showing
+            visible: !plane.showing && !plane.opening
             Item {                                      // the medium tile on the home screen: how far the car goes, how it stands, CarPlay, and one button
                 objectName: "mediumTile"
                 anchors.fill: parent
@@ -238,6 +239,13 @@ Item {
             visible: plane.showing && plane.large && plane.pictureHeight > 0 && plane.pictureHeight < 600
             color: T.text2; font.pixelSize: 24; wrapMode: Text.WordWrap
             text: "Unplug the iPhone and connect it again for the full size."
+        }
+        Item {                                          // while CarPlay opens: a quiet page, no home page under the phone's first pictures
+            objectName: "opening"
+            anchors.fill: parent; visible: plane.opening
+            Text { anchors.centerIn: parent; text: "Opening CarPlay"; color: T.text2; font.pixelSize: 30 }
+            Text { anchors.horizontalCenter: parent.horizontalCenter; anchors.bottom: parent.bottom; anchors.bottomMargin: 40; text: "Tap to stop"; color: T.text2; font.pixelSize: 22; opacity: 0.6 }
+            MouseArea { objectName: "openingStop"; anchors.fill: parent; onClicked: plane.command(2, 0) }
         }
         MouseArea { objectName: "touch"; anchors.fill: parent; enabled: plane.showing; onPressed: plane.command(3, 1) }
     }
