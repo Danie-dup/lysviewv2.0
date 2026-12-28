@@ -851,9 +851,13 @@ def hurt():
 def lag():
     connected(); live(); advance(20000)
     asked = len(Car.asked_phone)
-    check("the processor is too slow: it begins anew each time, and is not given up", props["live"] in (1, 2) and 1 < asked < 6 and len(shown) > 240, (asked, len(shown), props))
+    check("the processor is too slow, but the ring is read all the same: no gap, the phone is asked once", props["live"] in (1, 2) and asked == 1 and len(shown) > 240 and "once more" not in the_log(), (asked, len(shown), props))
+    peak = [int(x) for x in re.findall(r"\[queue\] in ten seconds at most (\d+) pictures", the_log())]
+    check("the pictures wait in a queue of the program's own, and the log says how many", len(peak) >= 1 and max(peak) > 100, peak)
     check("the log says how much of each processor is left", "idle 19% 39% 60% 80%" in the_log(), re.findall("processors used.*", the_log()))
     check("what is left of the old stream is not taken for the new one", "the stream has ended" not in the_log())
+    advance(60000)
+    check("a queue that is full ends it the old way: asked anew, and the log says so", "[queue] full" in the_log() and "once more: a piece is missing" in the_log() and len(Car.asked_phone) > asked, (len(Car.asked_phone), props))
 
 
 def late():

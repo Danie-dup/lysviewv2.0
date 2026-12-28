@@ -109,6 +109,7 @@ The first two count from the next time the iPhone is connected.
 
 Good to know:
 
+* **A slow stretch no longer makes a gap (IHU 3.0, not tried in a car yet).** The unit's ring of pictures is always read to its end into a queue of up to 24 MB or 600 pictures, and the decoder takes from that queue. Before, reading stopped while the decoder was behind, the iPhone's writer lapped it, and the picture was asked for anew: a gap of about two seconds. The log says every 10 seconds (`[queue]`) how many pictures waited at most. Only a full queue ends the stream the old way.
 * **Use CarPlay only in Lysview while Lysview runs.** The car's own CarPlay view can stay black meanwhile.
 * The larger size is only in the head unit's memory. No file or setting of the car is changed, and a restart of the head unit
   without Lysview brings back the car's own size.
@@ -153,7 +154,11 @@ python tests/test_web.py
 python tests/test_display.py
 ```
 
-Run `python build.py` first. `test_web.py` also needs `gcc`; `test_display.py` only a C compiler. For the decoder of the IHU 3.0 there are two more:
+```sh
+python tests/test_queue.py
+```
+
+Run `python build.py` first. `test_web.py` also needs `gcc`; `test_display.py` and `test_queue.py` only a C compiler. For the decoder of the IHU 3.0 there are two more:
 
 ```sh
 python tests/test_h264.py

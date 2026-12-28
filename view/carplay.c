@@ -5,7 +5,8 @@
  * So nothing of that is done again here. This
  *   1. writes a larger picture size (the unit has 748 x 480) to where DiPO.exe takes it from when an iPhone connects,
  *   2. makes the menu's call "CarPlay is on the screen" while Lysview is in full view, so that the phone sends its picture,
- *   3. reads along in the ring, gives the pictures to a decoder of our own (video.c), and keeps large ones from the unit's player, and
+ *   3. reads along in the ring into a queue of our own, from which the pictures go to a decoder of our own (video.c) as it has room, and keeps
+ *      large ones from the unit's player, and
  *   4. tells DiPO.exe where the picture is, and which finger is meant for it.
  * Everything is in memory: when the unit restarts, it is as it was. No file or setting of the unit is changed.
  *
@@ -13,6 +14,7 @@
  * is compared with those by a checksum; with any other, this does nothing. */
 #include "unit.h"
 #include "h264.h"
+#include "picqueue.h"
 
 volatile int carplay_link, carplay_size, carplay_live, carplay_x, carplay_y, carplay_w, carplay_h;
 static volatile int wanted, full, new_size, presses, ending;      /* from the page. ending 1: the app is being closed, 2: all is put back */
@@ -441,6 +443,16 @@ static int begun, need_key, lost;
 static struct { u32 pictures, bytes, keys, most, freed; } count;
 static u32 came;                                       /* when the last picture did */
 
+/* A 3.0's decoder is the processor: 59 ms a picture on average, 377 at most. If the ring were read only as the decoder has room, the writer would
+ * lap us during a slow stretch ("overtaken by the writer"), a piece would be missing, and the phone would be asked anew: a gap of two seconds.
+ * So the ring is always read to its end, into this queue of whole pictures, and the decoder is fed from the queue. Only if the queue itself is
+ * full is the stream given up as before. SHORTCUT: one block of memory with a fixed size and a most number; a queue that is this far behind is
+ * seconds late, and a gap and a new start would be better than that, so there is no larger one. */
+enum { QUEUE_BYTES = 24 << 20, QUEUE_PICTURES = 600, QUEUE_REPORT_MS = 10000 };
+static pic_queue waiting_pictures;
+static u32 free_memory(void);
+static u32 queue_reported, queue_overflows, queue_lines;      /* when the peaks were last told; how many times it was full; log lines of that, which are not many */
+
 /* The unit's player is set up for 748 x 480 and its decoder fails with anything larger. So larger pictures are taken out before it sees them,
  * and it goes on waiting for its first one, as it does while nothing moves on the phone. Of the threads that wait for the ring's event only the
  * most urgent one is woken: this one. Two signals are not for it and are given back: "stop", for which the player is waited for, and pictures of
@@ -490,10 +502,17 @@ static int open_ring(void)
     if (r->magic != 0x11435612) { LOGE("[ring] another form: %x", r->magic); return 0; }
     ring_lock = CreateMutexW(0, 0, L"DIPOQUEUELOCK"); ring_event = CreateEventW(0, 0, 0, L"DIPOQUEUEEVENT");
     if (!(picture = ihu_alloc(RING)) || !ring_lock || !ring_event) return 0;
+    for (u32 bytes = QUEUE_BYTES; bytes >= QUEUE_BYTES / 8 && !waiting_pictures.buf; bytes /= 2) {      /* the unit has 650 MB free, but a block of this size may not be had at any time */
+      u8 *m = ihu_alloc(bytes);
+      if (m) pq_init(&waiting_pictures, m, bytes, QUEUE_PICTURES, copy_fast);
+    }
+    if (!waiting_pictures.buf) { LOGE("[ring] no memory for the queue of pictures"); return 0; }
+    LOG("[ring] the queue of pictures holds %u pictures or %u kB; %u MB free", waiting_pictures.max_count, waiting_pictures.size >> 10, free_memory());
     ring = r;
     if (thread_start("guard", guard, 0, 0, 100)) guarded = &r->used;
   }
   at = seen = ring->put; was_behind = 0;
+  pq_clear(&waiting_pictures); queue_reported = GetTickCount(); queue_overflows = queue_lines = 0;
   got_before = ring->got; got_moved = GetTickCount();
   begun = 0; first_seen = 0; need_key = 1; lost = 0;
   LOG("[ring] open: put %u, got %u, used %u, %u open it", ring->put, ring->got, ring->used, ring->readers);
@@ -539,6 +558,26 @@ static void show_picture(u32 n, u32 now)
   video_push(picture, n, now, i.body == ~0u);          /* settings alone go in front of the next picture */
 }
 
+/* from the queue to the decoder, as far as it has room. Pictures keep their order, and show_picture() sees each one as it did when it came from the ring */
+static void feed(u32 now)
+{
+  u32 n;
+  while (waiting_pictures.count && video_room() > 1) {
+    if (pq_pop(&waiting_pictures, picture, RING, &n) != 1) { LOGE("[queue] a picture of %u bytes cannot be taken out", n); pq_clear(&waiting_pictures); lost = 1; return; }
+    show_picture(n, now);
+  }
+}
+
+/* once in ten seconds: the most that waited for the decoder */
+static void queue_report(u32 now)
+{
+  u32 c, b;
+  if (now - queue_reported < QUEUE_REPORT_MS) return;
+  queue_reported = now;
+  pq_peaks(&waiting_pictures, &c, &b);
+  LOG("[queue] in ten seconds at most %u pictures, %u kB waited for the decoder; now %u, %u kB; full %u times in all", c, b >> 10, waiting_pictures.count, waiting_pictures.used >> 10, queue_overflows);
+}
+
 static void read_ring(u32 now)
 {
   u32 end = seen, behind = (ring->put - at + RING) % RING;
@@ -553,7 +592,7 @@ static void read_ring(u32 now)
     LOG("[ring] the unit's player has taken nothing for two seconds");
     begun = 1;
   }
-  while (video_room() > 1) {
+  for (;;) {                                           /* all of it, whether the decoder has room or not: see waiting_pictures */
     if (at == RING && end != RING) at = 0;
     if (at == end || at + 4 == end) break;             /* nothing, or only its length */
     u32 n = *(volatile u32 *)(ring->data + at), from = at + 4, part = RING - from;
@@ -565,8 +604,14 @@ static void read_ring(u32 now)
     if ((ring->put - at + RING) % RING < behind) { LOGE("[ring] overtaken by the writer while reading"); at = ring->put; lost = 1; break; }
     behind = (ring->put - next + RING) % RING;
     at = next;
-    if (n != 8) show_picture(n, now);
+    if (n != 8 && !pq_push(&waiting_pictures, picture, n, 0, 0)) {
+      queue_overflows++;
+      if (queue_lines++ < 20) LOGE("[queue] full with %u pictures, %u kB; the decoder was last given one %u ms ago: the stream is given up", waiting_pictures.count, waiting_pictures.used >> 10, now - came);
+      pq_clear(&waiting_pictures); at = ring->put; lost = 1;      /* the old way: what is missing is asked for anew */
+      break;
+    }
   }
+  feed(now);
   was_behind = (ring->put - at + RING) % RING;
   if (ring->used > RING / 2 && now - got_moved > 1000 && was_behind < RING / 4 && !WaitForSingleObject(ring_lock, 20)) {
     ring->got = ring->put; ring->used = 0;             /* the unit's player does not read: the writer would wait for it, half a second for each picture */
@@ -616,6 +661,7 @@ static void end_live(int how)
   give_back();
   if (area_was[2]) place_touches(area_was);
   video_stop();
+  pq_clear(&waiting_pictures);
   carplay_w = 0; memset(&stream_is, 0, sizeof stream_is); memset(&count, 0, sizeof count);
   carplay_live = how;
 }
@@ -680,10 +726,12 @@ static DWORD worker(void *unused)
     if (!taken && (is.status == SAID_MEDIA || is.status == SAID_OTHER ? now - changed > 500 : is.status == SAID_CARPLAY && now - changed > 3000)) {
       if (tries++ >= 3 || !take()) { LOGE("[car] given up after %u tries", tries); int how = tries > 3 ? LIVE_NO_PICTURE : LIVE_NO_ANSWER; wanted = 0; state = 0; end_live(how); continue; }
       since = decoded_at = GetTickCount(); decoded = video_pictures; need_key = 1; lost = 0; given = count.pictures;
+      pq_clear(&waiting_pictures);                     /* what came while the screen was given back is of the old stream */
       continue;
     }
     if (is.status == SAID_CAMERA || is.status == SAID_CALL) changed = now;      /* half a second after it ends */
     read_ring(now);
+    queue_report(now);
     if (!taken) continue;
     if (looked == now) watch_stream(now - since);
 
@@ -703,6 +751,7 @@ static DWORD worker(void *unused)
     if (why) {
       LOGE("[car] once more: %s; the last picture came %u ms ago, %u MB free", why, now - came, free_memory());
       video_stop();                                    /* what still waits for the decoder is of the old stream */
+      pq_clear(&waiting_pictures);
       give_back(); changed = now; carplay_w = 0; carplay_live = LIVE_ASKED;
     }
   }
