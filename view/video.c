@@ -60,15 +60,22 @@ static HANDLE worker_is[H264_WORKERS];
 static void let_go_of(h264_picture *p) { if (p->of) h264_release(p); p->of = 0; }      /* under lk */
 
 static int pic_w, pic_h, pic_row, newest = -1, showing = -1, is_fresh, picture_mode;
+/* One decoder, two possible users: the main CarPlay picture (video_start), and, while the car's own decoder shows that one, the iPhone's own instrument-cluster picture
+ * (video_second_start, view/second30.c). second_has says whose it is now, under lk. The main picture always wins: video_start takes it over, and the second stream finds out
+ * when its next push is refused. The pictures it makes are counted apart, so that carplay.c's watch over the main stream does not take them for its own. */
+static volatile int second_has;
+volatile unsigned video_second_pictures;
+static void counted(void) { if (second_has) video_second_pictures++; else video_pictures++; }
 static h264_picture got_now[H264_WORKERS], next_one, on_screen;      /* of the one on the processor: its own pictures, held. `of` 0: none */
 
-void video_push(const u8 *p, u32 n, u32 ts, int config)
+static int push(const u8 *p, u32 n, u32 ts, int config, int second)
 {
   lock_in(&lk);
+  if (!!second_has != !!second) { lock_out(&lk); return 0; }      /* the other one's decoder */
   if (slot_in - slot_out >= SLOTS || slot_in % SLOTS == in_use || !wanted) {
     if (slots_full++ < 5) LOGE("[video] a picture is lost: %s", wanted ? "the decoder does not keep up" : "nothing is started");
     lock_out(&lk);
-    return;
+    return 1;
   }
   u32 i = slot_in % SLOTS;
   if (slot[i].cap < n + H264_PADDING) {
@@ -81,7 +88,10 @@ void video_push(const u8 *p, u32 n, u32 ts, int config)
   else LOGE("[video] no memory for a picture of %u bytes", n);
   lock_out(&lk);
   SetEvent(work);
+  return 1;
 }
+void video_push(const u8 *p, u32 n, u32 ts, int config) { push(p, n, ts, config, 0); }
+int video_second_push(const u8 *p, u32 n, u32 ts, int config) { return push(p, n, ts, config, 1); }
 
 int video_room(void) { return SLOTS - (int)(slot_in - slot_out); }
 
@@ -351,7 +361,7 @@ static void ready(int to, u32 w, u32 h, u32 row)
   lock_in(&lk);
   pic_row = (int)row; pic_w = (int)w; pic_h = (int)h; newest = to; is_fresh = 1;
   lock_out(&lk);
-  video_pictures++;
+  counted();
 }
 
 /* ---- on the processor: ihu/h264 decodes two or three pictures at a time, each on a thread of its own ---- */
@@ -415,7 +425,7 @@ void h264_out(int got, int whole, unsigned tag)
   if (wanted) next_one = *p; else let_go_of(&got_now[got]);
   got_now[got].of = 0;
   lock_out(&lk);
-  video_pictures++;
+  counted();
   if (!ready_told) {
     HANDLE e;                                          /* the unit's decoder library makes an event of this name while it is at work */
     ready_told = 1;
@@ -440,7 +450,7 @@ void h264_out(int got, int whole, unsigned tag)
     }
     LOG("[video] decoding on the processor: 300 pictures in %u ms, %u ms from in to out on average, %u at most; %u had to wait for a free thread, %u ms in all; processors used %x, idle%s",
         t - first, sum / 300, most, held_up, waited, core_seen, free);
-    video_rate = t > first ? (int)(3000000u / (t - first)) : 0; video_took = (int)(sum / 300);
+    if (!second_has) { video_rate = t > first ? (int)(3000000u / (t - first)) : 0; video_took = (int)(sum / 300); }      /* the page shows the main picture's */
     sum = most = count = 0; held_up = waited = core_seen = 0;
   }
 }
@@ -487,7 +497,7 @@ static void keep(const omx_buffer *b)
   if (t > most) most = t;
   sum += t;
   if (t > 15) slow++;
-  if (++count == 300) { u32 all = GetTickCount() - first; video_rate = all ? (int)(3000000u / all) : 0; video_took = 0; LOGD("[video] taking a picture over: %u ms on average, %u at most, %u of 300 over 15 ms", sum / 300, most, slow); count = sum = most = slow = 0; }
+  if (++count == 300) { u32 all = GetTickCount() - first; if (!second_has) { video_rate = all ? (int)(3000000u / all) : 0; video_took = 0; } LOGD("[video] taking a picture over: %u ms on average, %u at most, %u of 300 over 15 ms", sum / 300, most, slow); count = sum = most = slow = 0; }
 }
 
 static DWORD taker(void *unused)
@@ -520,6 +530,7 @@ int video_take(video_picture *o)
   int there = 0;
   if (!work) return 0;
   lock_in(&lk);
+  if (second_has) { lock_out(&lk); return 0; }         /* what the decoder makes now is not for the window */
   if (soft) {
     o->fresh = next_one.of != 0;
     if (o->fresh || !wanted) { let_go_of(&on_screen); on_screen = next_one; next_one.of = 0; }
@@ -534,26 +545,30 @@ int video_take(video_picture *o)
 
 /* The newest picture, for display.c: one that the drawing thread has not taken yet, else the one on the screen. Held under lk, which every other change of
  * them is under too; the piece is small, so that is short */
-int video_dims(int *w, int *h)
+static int dims_of(int second, int *w, int *h)
 {
   int there = 0;
   if (!work) return 0;
   lock_in(&lk);
+  if (!!second_has != !!second) { lock_out(&lk); return 0; }
   if (soft) {
-    const h264_picture *p = next_one.of ? &next_one : on_screen.of ? &on_screen : 0;
+    const h264_picture *p = next_one.of ? &next_one : on_screen.of && !second ? &on_screen : 0;      /* the second's are never taken to the screen: next_one is its newest */
     if (p) { *w = p->w; *h = p->h; there = 1; }
   } else if (newest >= 0) { *w = pic_w; *h = pic_h; there = 1; }
   lock_out(&lk);
   return there;
 }
+int video_dims(int *w, int *h) { return dims_of(0, w, h); }
+int video_second_dims(int *w, int *h) { return dims_of(1, w, h); }
 
-int video_crop(int x, int y, int w, int h, u8 *out, u32 room, unsigned *number)
+static int crop_of(int second, int x, int y, int w, int h, u8 *out, u32 room, unsigned *number)
 {
   int there = 0;
   if (!work || x < 0 || y < 0 || w < 2 || h < 2 || ((x | y | w | h) & 1) || (u32)w * (u32)h / 2 * 3 > room) return 0;
   lock_in(&lk);
+  if (!!second_has != !!second) { lock_out(&lk); return 0; }
   if (soft) {
-    const h264_picture *p = next_one.of ? &next_one : on_screen.of ? &on_screen : 0;
+    const h264_picture *p = next_one.of ? &next_one : on_screen.of && !second ? &on_screen : 0;
     if (p && x + w <= p->w && y + h <= p->h) {
       u8 *u = out + w * h, *v = u + w / 2 * (h / 2);
       for (int j = 0; j < h; j++) copy_fast(out + j * w, p->y + (y + j) * p->y_row + x, (size_t)w);
@@ -573,10 +588,12 @@ int video_crop(int x, int y, int w, int h, u8 *out, u32 room, unsigned *number)
     }
     there = 1;
   }
-  if (there && number) *number = video_pictures;
+  if (there && number) *number = second ? video_second_pictures : video_pictures;
   lock_out(&lk);
   return there;
 }
+int video_crop(int x, int y, int w, int h, u8 *out, u32 room, unsigned *number) { return crop_of(0, x, y, w, h, out, room, number); }
+int video_second_crop(int x, int y, int w, int h, u8 *out, u32 room, unsigned *number) { return crop_of(1, x, y, w, h, out, room, number); }
 
 static void threads(void)
 {
@@ -589,10 +606,19 @@ static void threads(void)
   thread_start("pictures", taker, 0, 128 * 1024, 246);
 }
 
+/* what the one that takes the decoder leaves of the other's: nothing is shown from it */
+static void claim(int second)                          /* under lk */
+{
+  if (!!second_has == !!second) return;
+  second_has = second;
+  newest = showing = -1; let_go_of(&next_one);
+}
+
 void video_start(int w, int h, int x, int y, int cw, int ch)
 {
   threads();
   lock_in(&lk);
+  claim(0);                                            /* the main picture goes first: a second stream that is using the decoder is put out of it */
   want.w = w; want.h = h; want.x = x; want.y = y; want.cw = cw; want.ch = ch;
   slot_out = slot_in; slots_full = 0; video_failed = video_broken = 0; wanted = 1; asked++;
   lock_out(&lk);
@@ -602,6 +628,33 @@ void video_start(int w, int h, int x, int y, int cw, int ch)
 void video_stop(void)
 {
   if (!work) return;
-  lock_in(&lk); wanted = 0; asked++; lock_out(&lk);
+  lock_in(&lk);
+  if (!second_has) { wanted = 0; asked++; }            /* the second stream's use is ended by video_second_stop, by its own thread */
+  lock_out(&lk);
   SetEvent(work);
 }
+
+int video_second_start(int w, int h, int x, int y, int cw, int ch)
+{
+  threads();
+  lock_in(&lk);
+  if (wanted && !second_has) { lock_out(&lk); return 0; }      /* the main picture is using it */
+  claim(1);
+  want.w = w; want.h = h; want.x = x; want.y = y; want.cw = cw; want.ch = ch;
+  slot_out = slot_in; slots_full = 0; video_failed = video_broken = 0; wanted = 1; asked++;      /* video_second_pictures only goes up: display.c knows a new picture by it */
+  lock_out(&lk);
+  SetEvent(work);
+  return 1;
+}
+
+void video_second_stop(void)
+{
+  if (!work) return;
+  lock_in(&lk);
+  if (second_has && wanted) { wanted = 0; asked++; }   /* second_has stays up until the main picture takes the decoder: nothing of this is shown till then */
+  lock_out(&lk);
+  SetEvent(work);
+}
+
+int video_second_owns(void) { int v; if (!work) return 0; lock_in(&lk); v = second_has && wanted; lock_out(&lk); return v; }
+int video_second_free(void) { int v; if (!work) return 1; lock_in(&lk); v = !wanted || second_has; lock_out(&lk); return v; }

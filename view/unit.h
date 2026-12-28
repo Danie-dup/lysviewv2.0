@@ -81,6 +81,18 @@ int video_dims(int *w, int *h);
  * number: how many pictures had been decoded then */
 int video_crop(int x, int y, int w, int h, u8 *out, u32 room, unsigned *number);
 
+/* The same decoder, for the iPhone's own instrument-cluster picture (CarPlay stream 111, view/second30.c) while the car's own decoder (plane.c) shows the main picture and this one is idle.
+ * The main picture always has the first claim: video_start takes the decoder over from it, and video_stop does not end the second stream's use. Its pictures are counted in
+ * video_second_pictures, not in video_pictures (carplay.c watches that for the main stream). Only one of the two is ever in use. */
+extern volatile unsigned video_second_pictures;
+int video_second_free(void);                           /* 1: the main picture is not using video.c now (and a second stream may start) */
+int video_second_start(int width, int height, int crop_x, int crop_y, int crop_w, int crop_h);      /* 0: the main picture is using it */
+int video_second_push(const u8 *p, u32 n, u32 ts, int config);      /* 0: it is not the second stream's any more (the main picture took the decoder): stop pushing */
+void video_second_stop(void);
+int video_second_owns(void);                           /* 1: the second stream has started and has not been stopped or put out of the decoder */
+int video_second_dims(int *w, int *h);                 /* as video_dims and video_crop, for the second stream's newest picture; 0: there is none (or the decoder is the main picture's) */
+int video_second_crop(int x, int y, int w, int h, u8 *out, u32 room, unsigned *number);
+
 /* ---- plane.c: the car's own decoder of an IHU 3.0, see graph30.h for the filters ---- */
 enum { PLANE_OK, PLANE_NO_OPEN, PLANE_BROKEN };        /* the filters did not join, so the processor can still do it; they have failed or hang, and no picture will come */
 void plane_start(int w, int h, int x, int cw);         /* a new stream of w x h, of which cw columns from x are shown */
@@ -118,6 +130,8 @@ void car_normal(void);                                 /* everything is shut and
 void second_start(void);                               /* starts its own thread; does nothing on any other unit */
 void second_end(void);                                  /* puts the three patches back before the program ends */
 int second_wanted(void);                                /* 1: the patches are in DiPO.exe right now */
+int second_live(void);                                  /* 1: the iPhone's own picture is decoded (video_second_*) and there is one to draw: display.c shows it, as it is, in place of the copied card */
+void second_drew(void);                                 /* display.c: one picture of it went into the driver display's layer (counted for the log) */
 
 #ifdef __cplusplus
 }
