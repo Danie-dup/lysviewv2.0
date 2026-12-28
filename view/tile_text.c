@@ -48,7 +48,7 @@ static void add(char *out, const char *s)              /* at the end of out, as 
 static void join(char *out, const char *part)         /* the parts are told apart by a dot */
 {
   if (!part[0]) return;
-  if (out[0]) add(out, " \xC2\xB7 ");
+  if (out[0]) add(out, " - ");      /* plain ASCII: run 6 showed an empty row with a middle dot in it */
   add(out, part);
 }
 

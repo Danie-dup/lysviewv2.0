@@ -162,12 +162,12 @@ tap("carBack"); check("on the home page too", "Open: driver" in part("carTileDet
 tell(carSays=""); commands.clear()
 
 # ---- the settings ----
-tell(chosen=0b01100); tap("settingsButton"); look("settings"); on = lambda: [part("setting%d" % i).property("on") for i in (0, 1, 2, 3, 4, 5, 7, 8)]      # the driver display, 6, is not a switch
-check("the switches are as the program says", part("settingsPage").isVisible() and on() == [False, False, True, True, False, False, False, False], on())
+tell(chosen=0b01100); tap("settingsButton"); look("settings"); on = lambda: [part("setting%d" % i).property("on") for i in (0, 1, 2, 3, 4, 5, 7)]      # the driver display, 6, is not a switch
+check("the switches are as the program says", part("settingsPage").isVisible() and on() == [False, False, True, True, False, False, False], on())
 for i, to in enumerate((1, 1, 0, 0, 1, 1)): tap("setting%d" % i); did("switch %d asks for the other" % i, (20 + i, to))
-tap("setting7"); did("open CarPlay at once asks to be on", (27, 1)); tap("setting8"); did("CarPlay in the tile asks to be on", (28, 1))
-tell(chosen=0b110011); check("and follows", on() == [True, True, False, False, True, True, False, False], on())
-tell(chosen=0b110011 | 1 << 8 | 1 << 9); look("settings, all on"); check("the switches after the driver display are a bit above its two", on() == [True, True, False, False, True, True, True, True], on()); tap("setting7"); did("and ask to be off", (27, 0)); tap("setting8"); did("each", (28, 0))
+tap("setting7"); did("open CarPlay at once asks to be on", (27, 1))
+tell(chosen=0b110011); check("and follows", on() == [True, True, False, False, True, True, False], on())
+tell(chosen=0b110011 | 1 << 8); look("settings, all on"); check("the switch after the driver display is a bit above its two", on() == [True, True, False, False, True, True, True], on()); tap("setting7"); did("and asks to be off", (27, 0))
 check("before the first CarPlay there is nothing to tell", "15 seconds" in part("last").property("text")); tell(rate=195, took=28); look("settings, after CarPlay"); check("then it says how it went", "19.5 pictures a second" in part("last").property("text") and "28 ms" in part("last").property("text"))
 # the driver display: off, probe, on; the third value is two bits of `chosen` (view/settings.c SET_DIM)
 dim = lambda: [part(n).property("selected") for n in ("dimOff", "dimProbe", "dimOn")]
@@ -175,8 +175,8 @@ check("the driver display row is there, and says off", part("dim").isVisible() a
 for n, (name, value) in enumerate((("dimProbe", 1), ("dimOn", 2), ("dimOff", 0))): tap(name); did("the driver display: %s asks for %d" % (name, value), (26, value))
 tell(chosen=0b01100 | 1 << 6); check("probe is shown as chosen", dim() == [False, True, False], dim())
 tell(chosen=0b01100 | 1 << 7); look("settings, driver display on"); check("on is shown as chosen", dim() == [False, False, True], dim())
-tell(chosen=0b01100); check("and off again, with the switches as they were", dim() == [True, False, False] and on() == [False, False, True, True, False, False, False, False], (dim(), on()))
-tell(chosen=0b01100 | 2 << 6 | 1 << 8); check("the driver display on and open CarPlay at once on do not disturb each other", dim() == [False, False, True] and on() == [False, False, True, True, False, False, True, False], (dim(), on())); tell(chosen=0b01100)
+tell(chosen=0b01100); check("and off again, with the switches as they were", dim() == [True, False, False] and on() == [False, False, True, True, False, False, False], (dim(), on()))
+tell(chosen=0b01100 | 2 << 6 | 1 << 8); check("the driver display on and open CarPlay at once on do not disturb each other", dim() == [False, False, True] and on() == [False, False, True, True, False, False, True], (dim(), on())); tell(chosen=0b01100)
 tap("settingsBack"); look("home, after CarPlay"); check("the home screen too", part("homePage").isVisible() and part("rateTile").property("name") == "20 a second")
 # ---- the owner's picture of the car, from a stick ----
 mine = os.path.join(os.path.dirname(PKG), "data", "car.png"); os.makedirs(os.path.dirname(mine), exist_ok=True)
@@ -246,21 +246,6 @@ place(3); tell(live=0); tell(size=0); commands.clear(); place(4); did("a car tha
 place(3); tell(live=0, size=2); tell(chosen=0b01100); commands.clear(); place(4); did("with the setting off nothing opens")
 tell(chosen=0b01100 | AUTO); did("turning it on, with the iPhone there in full view, opens it", (2, 1))
 tell(live=0, size=2, chosen=0b01100); commands.clear()
-
-# ---- CarPlay in the tile (main.qml onScreen, view/shell.cpp place_in_tile) ----
-TILE = 1 << 9
-tell(car=2, size=2, live=2, pictureHeight=856, chosen=0b01100 | TILE); place(4); commands.clear(); full.clear()
-place(3); look("tile, live"); did("the home button with the tile on: CarPlay is not ended")
-check("the tile shows the picture's place, with no button, clock or words over it", part("box").property("y") == 499 and not part("open").isVisible() and not part("clock").isVisible() and not part("again").isVisible())
-tap("touch"); did("a tap in the tile passes nothing to the iPhone"); check("it opens full view", full == [1], full); full.clear()
-place(4); did("full view again: nothing changes, and CarPlay goes on"); check("the picture is there", not part("carplayTile").isVisible())
-tap("touch"); did("in full view a finger is told at once, as before", (3, 1))
-place(3); tell(live=1, pictureHeight=0); look("tile, asking"); did("while it asks in the tile nothing is ended"); check("and the way to full view is there", part("open").isVisible())
-tell(live=2, pictureHeight=856); tell(chosen=0b01100); did("turning the tile off while CarPlay is in it ends it", (2, 0)); tell(live=0, pictureHeight=0)
-check("then the tile is as before", part("open").isVisible())
-tell(chosen=0b01100 | TILE, live=2, pictureHeight=856); commands.clear(); place(2); did("closing the tile ends it", (2, 0)); tell(live=0, pictureHeight=0); place(3)
-tell(chosen=0b01100, live=2, pictureHeight=856); place(4); commands.clear(); place(3); did("with the tile off the home button ends it, as before", (2, 0))
-tell(live=0, pictureHeight=0, chosen=0b01100); place(4); commands.clear(); full.clear()
 
 tell(live=0, size=0)
 for car, says in ((-1, "out of reach"), (-2, "another CarPlay program")):

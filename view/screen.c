@@ -10,7 +10,7 @@ enum {
   MAG = 0x2800, MIN = 0x2801, WRAP_S = 0x2802, WRAP_T = 0x2803, BLEND = 0x0BE2, DEPTH = 0x0B71, SCISSOR = 0x0C11, CULL = 0x0B44,
   STENCIL = 0x0B90, VIEWPORT = 0x0BA2, PROGRAM = 0x8B8D, ARRAY_BUFFER = 0x8892, ARRAY_BINDING = 0x8894, TEXTURE0 = 0x84C0,
   ACTIVE = 0x84E0, TEX_BINDING = 0x8069, ATTRIB_ENABLED = 0x8622, FRAGMENT = 0x8B30, VERTEX = 0x8B31, COMPILED = 0x8B81, LINKED = 0x8B82,
-  SCISSOR_BOX = 0x0C10, ALIGNMENT = 0x0CF5, SAMPLES = 0x80A9, RENDERER = 0x1F01, EXTENSIONS = 0x1F03
+  ALIGNMENT = 0x0CF5, SAMPLES = 0x80A9, RENDERER = 0x1F01, EXTENSIONS = 0x1F03
 };
 
 #define GL(X) \
@@ -23,7 +23,7 @@ enum {
   X(void, TexParameteri, (unsigned, unsigned, int)) X(void, PixelStorei, (unsigned, int)) \
   X(void, TexImage2D, (unsigned, int, int, int, int, int, unsigned, unsigned, const void *)) \
   X(void, TexSubImage2D, (unsigned, int, int, int, int, int, unsigned, unsigned, const void *)) \
-  X(void, Viewport, (int, int, int, int)) X(void, Scissor, (int, int, int, int)) X(void, GetIntegerv, (unsigned, int *)) X(unsigned char, IsEnabled, (unsigned)) \
+  X(void, Viewport, (int, int, int, int)) X(void, GetIntegerv, (unsigned, int *)) X(unsigned char, IsEnabled, (unsigned)) \
   X(void, Enable, (unsigned)) X(void, Disable, (unsigned)) X(void, BindBuffer, (unsigned, unsigned)) \
   X(void, GetVertexAttribiv, (unsigned, unsigned, int *)) X(void, EnableVertexAttribArray, (unsigned)) X(void, DisableVertexAttribArray, (unsigned)) \
   X(void, VertexAttribPointer, (unsigned, int, unsigned, unsigned char, int, const void *)) X(void, DrawArrays, (unsigned, int, int)) \
@@ -32,7 +32,7 @@ enum {
 GL(X)
 #undef X
 
-static volatile int px, py, pw, ph, pweb, cx, cy, cw_, ch_;      /* where the picture goes; the part of it that is drawn (cw_ 0: all) */
+static volatile int px, py, pw, ph, pweb;
 static int state;                                      /* 0 not set up, 1 ready, -1 it cannot be done */
 enum { WAYS = 3, ROUND = 20, ROUNDS = 18 };
 static unsigned programs[4][WAYS], *program, web_program, texture[3 * WAYS + 1];      /* programs: + 1 = the colours are two planes, + 2 = drawn smaller than it is; textures: brightness and colour, or both colours, for each way; the last is the browser's */
@@ -95,7 +95,6 @@ int screen_start(void)
 }
 
 void screen_place(int x, int y, int w, int h, int web) { pw = 0; px = x; py = y; ph = h; pweb = web; pw = w; }
-void screen_clip(int x, int y, int w, int h) { cw_ = 0; cx = x; cy = y; ch_ = h; cw_ = w; }
 
 static const char vertex_text[] =                      /* t: v, where the rows are longer than the picture is wide */
   "attribute highp vec2 p; uniform highp float share; varying highp vec2 v, t;"
@@ -226,7 +225,7 @@ void screen_draw(void)
 {
   static const float corners[] = { -1, -1, 1, -1, -1, 1, 1, 1 };
   static const unsigned switches[] = { BLEND, DEPTH, SCISSOR, CULL, STENCIL };
-  int w = pw, h = ph, cw = 0, ch = 0, view[4], box[4], clip[4] = { cx, cy, cw_, ch_ }, prog, buffer, unit, bound[3], attrib, align;
+  int w = pw, h = ph, cw = 0, ch = 0, view[4], prog, buffer, unit, bound[3], attrib, align;
   unsigned char on[5];
   static video_picture p;
   timing = 0;
@@ -237,7 +236,6 @@ void screen_draw(void)
   u32 t = GetTickCount();
 
   glGetIntegerv(VIEWPORT, view);
-  glGetIntegerv(SCISSOR_BOX, box);
   glGetIntegerv(PROGRAM, &prog);
   glGetIntegerv(ARRAY_BINDING, &buffer);
   glGetIntegerv(ACTIVE, &unit);
@@ -297,7 +295,6 @@ void screen_draw(void)
     }
     handed = GetTickCount() - t - asked;
     glViewport(px, view[3] - py - h, w, h);            /* OpenGL counts from the bottom */
-    if (clip[2] > 0 && !web) { glEnable(SCISSOR); glScissor(clip[0], view[3] - clip[1] - clip[3], clip[2], clip[3]); }      /* the tile: the lower part of a picture that is taller than the place */
     glBindBuffer(ARRAY_BUFFER, 0);
     glEnableVertexAttribArray(0);
     glVertexAttribPointer(0, 2, FLOAT, 0, 0, corners);
@@ -307,8 +304,7 @@ void screen_draw(void)
   }
 
   if (!attrib) glDisableVertexAttribArray(0);
-  glScissor(box[0], box[1], box[2], box[3]);
-  for (int i = 0; i < 5; i++) { if (on[i]) glEnable(switches[i]); else if (switches[i] == SCISSOR) glDisable(SCISSOR); }
+  for (int i = 0; i < 5; i++) if (on[i]) glEnable(switches[i]);
   glPixelStorei(ALIGNMENT, align);
   for (unsigned i = 3; i--; ) { glActiveTexture(TEXTURE0 + i); glBindTexture(TEXTURE_2D, (unsigned)bound[i]); }
   glActiveTexture((unsigned)unit);

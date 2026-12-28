@@ -15,7 +15,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
-STORIES = ["show", "small", "menu", "jam", "silent", "nothing", "gone", "stale", "other", "closed", "refused", "back", "busy", "chosen", "tile", "words", "leave", "own", "faster", "clock", "swipes", "broken", "early", "again", "web", "nosite", "replug", "handed", "nolist"]
+STORIES = ["show", "small", "menu", "jam", "silent", "nothing", "gone", "stale", "other", "closed", "refused", "back", "busy", "chosen", "words", "leave", "own", "faster", "clock", "swipes", "broken", "early", "again", "web", "nosite", "replug", "handed", "nolist"]
 STORIES += [s + "@3.0" for s in STORIES] + ["soft@3.0", "hurt@3.0", "lag@3.0", "late@3.0", "slow", "slow@3.0", "race", "race@3.0", "race2@3.0", "quick", "quick@3.0", "steady@3.0"]              # the same with the other known unit, and its own: no decoder library
 if len(sys.argv) < 2 or sys.argv[1] not in STORIES:
     with ThreadPoolExecutor(min(len(STORIES), os.cpu_count() or 1)) as pool:       # each story is a program of its own
@@ -415,7 +415,7 @@ def on_call(_uc, at, _size, _):
     # OpenGL ES
     elif n in ("glTexImage2D", "glTexSubImage2D") and arg(8) and (arg(3) if n == "glTexImage2D" else arg(4)) * {0x1909: 1, 0x190A: 2}.get(arg(6), 4) % 4: raise AssertionError("OpenGL steps whole words from row to row")
     elif n in ("glGetShaderiv", "glGetProgramiv"): w32(arg(2), 1)
-    elif n == "glGetIntegerv": w32(arg(1), *((0, 0, 768, 1024) if arg(0) in (0x0BA2, 0x0C10) else (4,) if arg(0) == 0x0CF5 else (7,)))
+    elif n == "glGetIntegerv": w32(arg(1), *((0, 0, 768, 1024) if arg(0) == 0x0BA2 else (4,) if arg(0) == 0x0CF5 else (7,)))
     elif n == "glGetVertexAttribiv": w32(arg(2), 0)
     elif n in ("glCreateShader", "glCreateProgram"): r = 5
     elif n == "glGenTextures": w32(arg(1), *range(11, 11 + arg(0)))
@@ -435,9 +435,7 @@ def on_call(_uc, at, _size, _):
     elif n == "glGetError": r, GPU.error = GPU.error, 0
     elif n == "glTexImage2D": drawn[arg(6)] = (arg(3), arg(4), bytes(uc.mem_read(arg(8), 8))); GPU.fill(arg(3), arg(4), arg(6), arg(8))
     elif n == "glViewport": drawn["last"] = tuple(arg(i) for i in range(4))
-    elif n == "glScissor": drawn["box"] = tuple(arg(i) for i in range(4))
-    elif n in ("glEnable", "glDisable") and arg(0) == 0x0C11: drawn["cutting"] = n == "glEnable"
-    elif n == "glDrawArrays": drawn["cut"] = drawn.get("box") if drawn.get("cutting") else None; drawn["at"] = drawn["last"]; drawn["n"] = drawn.get("n", 0) + 1; drawn["when"] = now; GPU.draw()
+    elif n == "glDrawArrays": drawn["at"] = drawn["last"]; drawn["n"] = drawn.get("n", 0) + 1; drawn["when"] = now; GPU.draw()
     uc.reg_write(R[0], int(r) & 0xFFFFFFFF)
 
 
@@ -774,7 +772,6 @@ def start(before=lambda: None):
     os.makedirs(real("\\HDD7\\Qt"));
     for old in ("SD2#APL#DiPO.exe", "programs.txt", "copy-0001.log"): put(HOME + "data\\out\\" + old, b"old")
     layout = (8, 320, 748, 576, 8, 499, 3)
-    if STORY not in ("chosen", "tile"): put(HOME + "data\\settings", b"001100010")      # CarPlay in the tile off: in these leaving full view ends CarPlay, as it did before the setting
     cmd = alloc(256); wput(cmd, '0x00000004 0x000000B9 "" "" 0:3:1:0:0x0a:2')
     Car.begin(); before()
     gui = Thread(base + entry, (1, 0, cmd), "first thread")
@@ -927,13 +924,13 @@ def small():
     Car.connect(); check("and comes back with the full size, shown at once", until(lambda: props["pictureHeight"] == 856, 6000) and drawn["at"] == place_of(10, 56, 748, 856), props)
 
 
-AUTO, TILE = 1 << 8, 1 << 9                        # the settings after the driver display, one bit higher: it has two
+AUTO = 1 << 8                                      # the setting after the driver display
 
 
 def chosen():
     kept = lambda: open(real(HOME + "data\\settings")).read()
-    connected(); check("what is chosen is told to the page", props["chosen"] == 0b01100 | AUTO | TILE, props)
-    press(20, 1); advance(500); check("three points for two: kept, and for the next connection of the iPhone", until(lambda: told() == (1122, 1284, 134, 153), 2000) and kept() == "101100011" and picture_size() == Car.OURS and props["chosen"] == 0b01101 | AUTO | TILE, (told(), kept(), props))
+    connected(); check("what is chosen is told to the page", props["chosen"] == 0b01100 | AUTO, props)
+    press(20, 1); advance(500); check("three points for two: kept, and for the next connection of the iPhone", until(lambda: told() == (1122, 1284, 134, 153), 2000) and kept() == "10110001" and picture_size() == Car.OURS and props["chosen"] == 0b01101 | AUTO, (told(), kept(), props))
     Car.put(Car.CLIENT + 0x160, *Car.UNIT); live(); advance(1000)      # as when the app was closed and opened again
     check("an iPhone that is connected keeps the size it has, whatever is chosen", picture_size() == Car.OURS and told() == (1122, 1284, 134, 153), (picture_size(), told()))
     press(2, 0); advance(500); Car.unplug(); advance(1500); Car.connect()
@@ -941,15 +938,14 @@ def chosen():
     live(); advance(1500)
     check("its picture is drawn smaller, over the same place", drawn["at"] == place_of(10, 56, 748, 856) and Decoder.ports[1][12:14] == [1136, 1296] and GPU.size[11][1] == 1284 and 1122 <= GPU.size[11][0] <= 1152, (drawn, Decoder.ports, GPU.size))
     check("and touches are taken there", struct.unpack_from("<4I", Car.mem, Car.INPUT + 0xC) == (10, 56, 748, 856))
-    press(20, 0); press(21, 1); check("back, and 60 a second", until(lambda: told() == Car.OURS[:4], 2000) and kept() == "011100011" and picture_size()[0] == 1122, (told(), kept(), picture_size()))
+    press(20, 0); press(21, 1); check("back, and 60 a second", until(lambda: told() == Car.OURS[:4], 2000) and kept() == "01110001" and picture_size()[0] == 1122, (told(), kept(), picture_size()))
     press(2, 0); Car.unplug(); advance(1500); check("without an iPhone the settings follow", picture_size() == Car.OURS[:5] + (60,), picture_size())
-    press(23, 0); Car.connect(); advance(1500); GPU.of.clear(); live(); advance(1500); check("the plain way only", set(GPU.of) == {11, 12} and kept() == "011000011", (GPU.of, kept()))
-    press(26, 2); advance(500); check("the driver display: on is kept as a 2, and told to the page as two bits", kept() == "011000211" and until(lambda: props["chosen"] >> 6 & 3 == 2, 2000), (kept(), props))
-    press(26, 9); advance(500); check("a value that is too large is 2", kept() == "011000211", kept())
+    press(23, 0); Car.connect(); advance(1500); GPU.of.clear(); live(); advance(1500); check("the plain way only", set(GPU.of) == {11, 12} and kept() == "01100001", (GPU.of, kept()))
+    press(26, 2); advance(500); check("the driver display: on is kept as a 2, and told to the page as two bits", kept() == "01100021" and until(lambda: props["chosen"] >> 6 & 3 == 2, 2000), (kept(), props))
+    press(26, 9); advance(500); check("a value that is too large is 2", kept() == "01100021", kept())
     check("with no memory of the unit to read, the driver display does nothing else", "[layer] the unit's memory cannot be had" in the_log() and "[dim]" not in the_log() and "[screen] output" not in the_log(), the_log()[-600:])
-    press(26, 0); advance(500); check("and off again", kept() == "011000011", kept())
-    press(27, 0); advance(500); check("open CarPlay at once is the digit after it, and a bit above its two bits", kept() == "011000001" and until(lambda: props["chosen"] == 0b00110 | TILE, 2000), (kept(), props))
-    press(28, 0); advance(500); check("and CarPlay in the tile is the one after that", kept() == "011000000" and until(lambda: props["chosen"] == 0b00110, 2000), (kept(), props))
+    press(26, 0); advance(500); check("and off again", kept() == "01100001", kept())
+    press(27, 0); advance(500); check("open CarPlay at once is the digit after it, and a bit above its two bits", kept() == "01100000" and until(lambda: props["chosen"] == 0b00110, 2000), (kept(), props))
 
 
 def menu():
@@ -1023,40 +1019,17 @@ def busy():
     live()
 
 
-def tile():
-    connected(); live(); advance(1000)
-    check("in full view the picture is drawn whole", drawn["cut"] is None and drawn["at"] == place_of(10, 56, 748, 856), drawn)
-    place(3); advance(2500)
-    check("the home button with CarPlay in the tile: it goes on, and the car is not told to take the screen back", Car.says == [3] and Car.stream and props["live"] == 2 and Decoder.freed == 0, (Car.says, props))
-    # the tile is x 8, y 320, 748 x 576, free from y 499: the picture's bottom is the tile's bottom (y 896), and what is above y 499 is cut off
-    check("the lower part of the picture is drawn in the tile", until(lambda: drawn["at"] == place_of(8, 896 - 856, 748, 856) and drawn["cut"] == (8, 1024 - 896, 748, 896 - 499), 3000), drawn)
-    n = drawn["n"]; advance(1000)
-    check("and goes on moving", drawn["n"] > n + 10, (n, drawn["n"]))
-    Car.touch(5, (110, 600), (110, 600)); advance(3); press(3, 1); advance(500)
-    check("a touch in the tile is not passed on to the iPhone", not Car.touches and not Car.fingers, (Car.touches, Car.fingers))
-    place(4); advance(1500)
-    check("full view again: the whole picture, with nothing started anew", drawn["cut"] is None and drawn["at"] == place_of(10, 56, 748, 856) and Car.says == [3] and props["live"] == 2, (drawn, Car.says))
-    Car.touch(6, (110, 156), (110, 156)); advance(3); press(3, 1); advance(500)
-    check("and touches are passed on again", Car.touches == [(1, 100, 100), (0, 100, 100)], Car.touches)
-    place(3); advance(1500); press(28, 0); advance(2500)
-    check("with the setting turned off in the tile, CarPlay ends as it does away from full view", Car.says == [3, Car.OTHER] and not Car.stream and props["live"] == 0, (Car.says, props))
-    press(28, 1); press(2, 1); advance(3000)
-    check("and turned on again, it is shown in the tile once it is asked for", props["live"] == 2 and drawn["cut"] is not None, (props, drawn))
-    place(2); advance(1500)
-    check("a tile that is closed ends it", Car.says == [3, Car.OTHER, 3, Car.OTHER] and not Car.stream, Car.says)
-
-
 def words():
     start(); place(4); advance(900)
     check("the program of the car's CarPlay is there, and no iPhone", now_is("car") == (1,), props)
     place(2); advance(500)
-    check("the collapsed tile says that CarPlay waits for an iPhone, in its name", tiles and tiles[-1][0] == "CarPlay \u00b7 Connect the iPhone" and tiles[-1][1] == "", tiles)
+    check("the collapsed tile says that CarPlay waits for an iPhone, in its name", tiles and tiles[-1][0] == "CarPlay - Connect the iPhone" and tiles[-1][1] == "", tiles)
     n = len(tiles); Car.connect(); advance(8000)
-    check("the iPhone comes: the name follows, once, a few seconds later and not at every look", len(tiles) == n + 1 and tiles[-1][0] == "CarPlay \u00b7 iPhone connected", tiles[n:])
+    check("the iPhone comes: the name follows, once, a few seconds later and not at every look", len(tiles) == n + 1 and tiles[-1][0] == "CarPlay - iPhone connected", tiles[n:])
     advance(8000); check("and nothing is registered again while nothing changes", len(tiles) == n + 1, tiles[n:])
     place(3); advance(300); check("with the app open the tile is empty", tiles[-1] == ("", ""), tiles[-1])
-    place(2); advance(300); check("and given again after a change of the widget's state", tiles[-1][0] == "CarPlay \u00b7 iPhone connected", tiles[-1])
-    check("the log says what was given", 'name "CarPlay \xc2\xb7 iPhone connected", second line ""' in the_log(), the_log()[-400:])
+    place(2); advance(300); check("and given again after a change of the widget's state", tiles[-1][0] == "CarPlay - iPhone connected", tiles[-1])
+    check("the log says what was given", 'name "CarPlay - iPhone connected", second line ""' in the_log(), the_log()[-400:])
     check("never more than 63 characters", all(len(a) < 64 and len(b) < 64 for a, b in tiles), tiles)
 
 
