@@ -359,10 +359,13 @@ static int led_before(const plane *p, u32 room)        /* by an earlier start th
 static int aside_begin(const plane *p)
 {
   if (aside.on) return 1;
-  if (!chip->zephyre || aside_never || p->kind != ARGB8888 || chip->group_off[p->out]) return 0;
+  /* a 3.0 (run 5): drawn into the car's own pictures, ours and its map took turns while the car moved. So there too the layer is led to a picture that no one
+   * draws in: the only two registers written on a 3.0 are this layer's DSA0R and DSA1R, and they are put back on every way out */
+  if (aside_never || p->kind != ARGB8888 || chip->group_off[p->out]) return 0;
+  if (!chip->zephyre && p->cls != DU_DRIVER) return 0;      /* the middle screen is never led anywhere */
   u32 room = (p->bytes + 4095) & ~4095u, all = room * 2 + 16, at = 0;
   if (!p->also && led_before(p, room)) return 0;       /* with the next look, from the car's own addresses */
-  void *piece = p->also ? piece_of(p->stride, all, &at) : 0;
+  void *piece = p->also && chip->zephyre ? piece_of(p->stride, all, &at) : 0;      /* a 3.0: only a layer's picture that was never drawn in, below */
   if (piece) {
     u8 *va = map(at, all);
     if (va) return aside_from(p, va, at, room, 0, piece);
@@ -414,7 +417,7 @@ static void aside_show(const plane *p)                 /* what is ready goes whe
   (void)*(volatile u32 *)(to + p->bytes - 4);          /* read back: all has arrived there */
   lead(aside.reg, aside.at + (aside.slot ? aside.room : 0), aside.at + (aside.slot ? aside.room : 0));
   aside.led = GetTickCount();
-  if (p->hidden && aside.shows < 20 && !REG(chip->order_reg[1])) {      /* shown only now that our picture is there. A car that hides it again and again has its reason */
+  if (chip->zephyre && p->hidden && aside.shows < 20 && !REG(chip->order_reg[1])) {      /* shown only now that our picture is there. A car that hides it again and again has its reason */
     if (!aside.shows++) LOG("[screen] the car had hidden the layer: shown");
     REG(chip->order_reg[1]) = (u32)p->n << (p->n - 1) * 4;
   }
