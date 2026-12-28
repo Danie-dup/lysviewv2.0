@@ -198,9 +198,161 @@ static void nv12_place(void)
   CHECK("one with its last row beyond RAM is not, nor one that is not 16-aligned", !in_window(hi - bytes + 16, bytes, lo, hi) && !in_window(0x90000008u, bytes, lo, hi));
 }
 
+/* ---- the card from the renderer's own RGB picture (run 5: layer 4, 748 x 856 at 10,56, three pictures of 768 x 1024 x 4 bytes) ---- */
+enum { MWR = 768, PITCH32 = 3072, ROWS = 1024 };
+static u32 dot_of(int x, int y) { return 0xFF000000u | (u32)((x * 3 + y) & 255) << 16 | (u32)((x + y * 5) & 255) << 8 | (u32)((x * 7 + y * 2) & 255); }      /* 0xXXRRGGBB */
+static vplane video_plane(int n, int x, int y, int w, int h) { vplane v = { n, x, y, w, h, 0x4001, 2, MWR, 0, 0, { 0x7AD00000u, 0x7AA00000u, 0x7A700000u } }; return v; }
+
+static void video_find(void)
+{
+  const char *why;
+  vplane v[4] = { video_plane(5, 0, 0, 768, 1024), video_plane(4, 10, 56, 748, 856), video_plane(1, 0, 0, 768, 1024), video_plane(2, 0, 0, 640, 480) };
+  CHECK("the layer with CarPlay's place and size is picked (layer 4 of run 5)", video_pick(v, 4, 10, 56, 748, 856, &why) == 1);
+  v[1].x = 12;
+  CHECK("one that is not in the same place, but is 748 wide and is not layer 1 or 5, is taken", video_pick(v, 4, 10, 56, 748, 856, &why) == 1 && strstr(why, "as wide"));
+  v[1].n = 5; v[1].w = 748;
+  CHECK("layers 1 and 5 are never taken by width alone", video_pick(v, 4, 10, 56, 748, 856, &why) == -1);
+  CHECK("nothing like it: none, and why", video_pick(v, 0, 10, 56, 748, 856, &why) == -1 && strstr(why, "no layer"));
+  v[1].n = 4; v[1].x = 10; v[0].x = 10; v[0].y = 56; v[0].w = 748; v[0].h = 856;
+  CHECK("the first of the exact ones wins", video_pick(v, 4, 10, 56, 748, 856, &why) == 0);
+}
+
+static void video_buffers(void)
+{
+  const u32 dsa[3] = { 0x7AD00000u, 0x7AA00000u, 0x7A700000u }, none[3] = { 0, 0, 0 }, only1[3] = { 0, 0x7AA00000u, 0 };
+  const char *how;
+  CHECK("DSSR bit n + 15 clear: DSA0R is the one on show", video_shown(dsa, 0, 4, &how) == 0 && strstr(how, "DSA0R"));
+  CHECK("DSSR bit 19 set for layer 4: DSA1R", video_shown(dsa, 1u << 19, 4, &how) == 1);
+  CHECK("another layer's bit does not count", video_shown(dsa, 1u << 17, 4, &how) == 0 && video_shown(dsa, 0xFFFFFFFFu & ~(1u << 19), 4, &how) == 0);
+  CHECK("no address: none; only DSA1R: that one", video_shown(dsa, 0, 4, &how) == 0 && video_shown(none, 0, 4, &how) == -1 && video_shown(only1, 0, 4, &how) == 1);
+  CHECK("its bit set but DSA1R not set: DSA0R", video_shown((u32[3]){ 0x7AD00000u, 0, 0 }, 1u << 19, 4, &how) == 0);
+  const u32 ram_lo = 0x40000000u, ram_hi = 0xC0000000u, win_lo = 0x7B100000u, win_hi = 0x7F300000u, bytes = (u32)PITCH32 * ROWS;
+  CHECK("the three pictures of run 5 may be read", video_buffer_ok(0x7AD00000u, bytes, ram_lo, ram_hi, win_lo, win_hi) && video_buffer_ok(0x7AA00000u, bytes, ram_lo, ram_hi, win_lo, win_hi) && video_buffer_ok(0x7A700000u, bytes, ram_lo, ram_hi, win_lo, win_hi));
+  CHECK("one that is inside the display driver's picture window is not, nor one that reaches into it", !video_buffer_ok(win_lo, bytes, ram_lo, ram_hi, win_lo, win_hi) && !video_buffer_ok(0x7C000000u, bytes, ram_lo, ram_hi, win_lo, win_hi) && !video_buffer_ok(win_lo - 0x1000, bytes, ram_lo, ram_hi, win_lo, win_hi) && video_buffer_ok(win_lo - bytes, bytes, ram_lo, ram_hi, win_lo, win_hi) && video_buffer_ok(win_hi, bytes, ram_lo, ram_hi, win_lo, win_hi));
+  CHECK("below RAM, registers, not 16-aligned, address 0, or with the end beyond RAM: not", !video_buffer_ok(0x30000000u, bytes, ram_lo, ram_hi, win_lo, win_hi) && !video_buffer_ok(0xFF000000u, bytes, ram_lo, ram_hi, win_lo, win_hi) && !video_buffer_ok(0x7AD00008u, bytes, ram_lo, ram_hi, win_lo, win_hi) && !video_buffer_ok(0, bytes, ram_lo, ram_hi, win_lo, win_hi) && !video_buffer_ok(ram_hi - 0x1000, bytes, ram_lo, ram_hi, win_lo, win_hi));
+}
+
+static u8 *picture32(void)
+{
+  u8 *pic = malloc((size_t)PITCH32 * ROWS);
+  for (int j = 0; j < ROWS; j++) for (int i = 0; i < PITCH32 / 4; i++) { u32 d = dot_of(i, j); memcpy(pic + (size_t)j * PITCH32 + (size_t)i * 4, &d, 4); }
+  return pic;
+}
+
+static void rgb(void)
+{
+  vplane v = video_plane(4, 10, 56, 748, 856);
+  rgb_layout l = rgb_layout_of(&v, 4), l2 = rgb_layout_of(&v, 2);
+  CHECK("32-bit layout of run 5: rows of 3072 bytes (MWR 768 dots), starts at 0; shifts 16, 8, 0", l.bpp == 4 && l.pitch == PITCH32 && l.start == 0 && l.rs == 16 && l.gs == 8 && l.bs == 0);
+  CHECK("16-bit layout: rows of 1536 bytes, RGB565", l2.bpp == 2 && l2.pitch == 1536 && l2.rs == 11 && l2.gs == 5 && l2.bs == 0);
+  v.spx = 3; v.spy = 4;
+  l = rgb_layout_of(&v, 4); l2 = rgb_layout_of(&v, 2);
+  CHECK("a source offset: 32 bits count SPYR double (2 rows down for 4), 16 bits do not", l.start == 2u * PITCH32 + 12 && l2.start == 4u * 1536 + 6);
+  v.mwr = 0; CHECK("MWR 0 is not sane", rgb_layout_of(&v, 4).pitch == 0);
+  v = video_plane(4, 10, 56, 748, 856); v.spy = 9000; CHECK("a source offset that is not sane is refused", rgb_layout_of(&v, 4).pitch == 0);
+
+  v = video_plane(4, 10, 56, 748, 856);
+  l = rgb_layout_of(&v, 4);
+  u8 *pic = picture32(), *card = malloc((size_t)748 * 588 * 4);
+  dim_rect c = card_crop(748, 856);
+  CHECK("the card is copied: 748 x 588 from 0,40 of a 3072-byte-row picture", card_rgb(card, pic, (u32)PITCH32 * ROWS, &l, &c, memcpy));
+  u32 first, last, mid;
+  memcpy(&first, card, 4); memcpy(&last, card + (size_t)748 * 588 * 4 - 4, 4); memcpy(&mid, card + ((size_t)300 * 748 + 400) * 4, 4);
+  CHECK("its first dot is the picture's (0, 40), the last (747, 627), one in the middle (400, 340)", first == dot_of(0, 40) && last == dot_of(747, 627) && mid == dot_of(400, 340));
+  CHECK("a picture that is too short for the rows is refused, and nothing is copied", !card_rgb(card, pic, (u32)PITCH32 * 600, &l, &c, memcpy) && card_rgb(card, pic, (u32)PITCH32 * 628, &l, &c, memcpy));
+  v.spx = 8; l = rgb_layout_of(&v, 4);
+  CHECK("a card that begins 8 dots in still fits the row (8 + 748 of 768 dots)", card_rgb(card, pic, (u32)PITCH32 * ROWS, &l, &c, memcpy));
+  v.spx = 30; l = rgb_layout_of(&v, 4);
+  CHECK("... and one that begins so far in that its row goes past the picture's row (30 + 748 of 768) is not", !card_rgb(card, pic, (u32)PITCH32 * ROWS, &l, &c, memcpy));
+  v = video_plane(4, 10, 56, 748, 856); v.spx = 4; v.spy = 2; l = rgb_layout_of(&v, 4);
+  dim_rect small = { 2, 4, 6, 3 };
+  CHECK("an offset moves the card: 4 dots, 1 row (SPYR 2) in", card_rgb(card, pic, (u32)PITCH32 * ROWS, &l, &small, memcpy));
+  memcpy(&first, card, 4); memcpy(&last, card + (size_t)(6 * 3 - 1) * 4, 4);
+  CHECK("... its first dot is (2 + 4, 4 + 1), its last (11, 7)", first == dot_of(6, 5) && last == dot_of(6 + 5, 5 + 2));
+
+  /* scaling */
+  enum { W = 12, H = 10 };
+  u32 out[W * H];
+  u8 src[4 * 4 * 4];
+  rgb_layout q = { 4, 16, 0, 16, 8, 0 };
+  for (int j = 0; j < 4; j++) for (int i = 0; i < 4; i++) { u32 d = i < 2 ? 0xFFFF0000u : 0xFF0000FFu; if (j >= 2) d = i < 2 ? 0xFF00FF00u : 0xFFFFFFFFu; memcpy(src + (j * 4 + i) * 4, &d, 4); }
+  dim_rect to = { 2, 3, 4, 4 };
+  card_render_rgb(out, W, H, &to, src, 4, 4, &q);
+  CHECK("rendered 1:1: red, blue, green, white, in their places, black round it", out[3 * W + 2] == 0xFFFF0000u && out[3 * W + 5] == 0xFF0000FFu && out[6 * W + 2] == 0xFF00FF00u && out[6 * W + 5] == 0xFFFFFFFFu && out[0] == 0xFF000000u && out[2 * W + 2] == 0xFF000000u && out[7 * W + 2] == 0xFF000000u && out[3 * W + 6] == 0xFF000000u);
+  dim_rect two = { 1, 1, 2, 2 };
+  card_render_rgb(out, W, H, &two, src, 4, 4, &q);
+  CHECK("made half as small: each dot is the mean of 2 x 2 (here whole colours)", out[1 * W + 1] == 0xFFFF0000u && out[1 * W + 2] == 0xFF0000FFu && out[2 * W + 1] == 0xFF00FF00u && out[2 * W + 2] == 0xFFFFFFFFu);
+  u32 mix[4] = { 0xFF000000u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFF000000u };
+  u8 chess[16];
+  memcpy(chess, mix, 16);
+  rgb_layout q1 = { 4, 8, 0, 16, 8, 0 };
+  dim_rect one = { 0, 0, 1, 1 };
+  card_render_rgb(out, W, H, &one, chess, 2, 2, &q1);
+  CHECK("a chessboard made one dot is mid grey, not black or white (a mean, not the nearest dot)", out[0] == 0xFF808080u);
+  u8 row[3 * 4]; u32 r3[3] = { 0xFF0000FFu, 0xFF00FF00u, 0xFFFF0000u };
+  memcpy(row, r3, 12);
+  rgb_layout q3 = { 4, 12, 0, 16, 8, 0 };
+  dim_rect fit = { 0, 0, 5, 1 };
+  card_render_rgb(out, W, H, &fit, row, 3, 1, &q3);
+  CHECK("larger: the nearest dots to the middle of each, every one drawn (5 from 3: B B G R R)", out[0] == 0xFF0000FFu && out[1] == 0xFF0000FFu && out[2] == 0xFF00FF00u && out[3] == 0xFFFF0000u && out[4] == 0xFFFF0000u && out[5] == 0xFF000000u);
+  dim_rect bad = { 10, 8, 4, 4 };
+  card_render_rgb(out, W, H, &bad, src, 4, 4, &q);
+  CHECK("a place that is outside the layer draws nothing", out[9 * W + 11] == 0xFF000000u && out[8 * W + 10] == 0xFF000000u);
+
+  /* the whole card, as it is made: 748 x 588 into the 448 x 352 that can be seen of a 640 x 480 layer */
+  u32 *layer = malloc(640 * 480 * 4);
+  dim_rect seen = card_visible(640, 480), fitted = card_fit(748, 588, seen.w, seen.h, 0);
+  fitted.x += seen.x; fitted.y += seen.y;
+  card_render_rgb(layer, 640, 480, &fitted, card, 748, 588, &(rgb_layout){ 4, 748 * 4, 0, 16, 8, 0 });
+  CHECK("the whole card fills what can be seen, black round it", fitted.w >= 446 && fitted.h >= 351 && layer[0] == 0xFF000000u && layer[(fitted.y - 1) * 640 + fitted.x + 10] == 0xFF000000u && layer[(fitted.y + fitted.h) * 640 + fitted.x + 10] == 0xFF000000u && layer[(fitted.y + 10) * 640 + fitted.x + 10] != 0xFF000000u);
+  free(layer);
+  free(pic); free(card);
+
+  /* 16 bits a dot */
+  u16 p16[8 * 8];
+  for (int i = 0; i < 64; i++) p16[i] = (u16)(i < 32 ? 0xF800 : 0x001F);                      /* the upper half red, the lower blue */
+  rgb_layout s16 = { 2, 16, 0, 11, 5, 0 };
+  u8 *card16 = malloc(8 * 8 * 2);
+  dim_rect all = { 0, 0, 8, 8 };
+  CHECK("16-bit: the card is copied", card_rgb(card16, (u8 *)p16, sizeof p16, &s16, &all, memcpy) && !memcmp(card16, p16, sizeof p16));
+  card_render_rgb(out, W, H, &(dim_rect){ 0, 0, 4, 4 }, card16, 8, 8, &s16);
+  CHECK("16-bit: red and blue at full strength (RGB565 expanded: 31 -> 255)", out[0] == 0xFFFF0000u && out[3 * W] == 0xFF0000FFu && out[3 * W + 3] == 0xFF0000FFu);
+  p16[0] = 0x07E0; p16[1] = 0xFFFF; p16[8] = 0x0000; p16[9] = 0x07E0;
+  card_render_rgb(out, W, H, &(dim_rect){ 0, 0, 4, 4 }, (u8 *)p16, 8, 8, &s16);
+  CHECK("16-bit: the mean of 2 x 2 (green, white, black, green) is 0x40, 0xBF, 0x40", out[0] == 0xFF40BF40u);
+  free(card16);
+}
+
+static void stats(void)
+{
+  rgb_layout l = { 4, 64 * 4, 0, 16, 8, 0 }, l2 = { 2, 64 * 2, 0, 11, 5, 0 };
+  u32 pic[64 * 64];
+  u16 p16[64 * 64];
+  rgb_stats s;
+  for (int j = 0; j < 64; j++) for (int i = 0; i < 64; i++) pic[j * 64 + i] = 0xFF000000u | (u32)(200 + j / 8) << 16 | (u32)(100 + i / 8) << 8 | 50;
+  rgb_stats_of(&s, (u8 *)pic, 64, 64, &l);
+  CHECK("a smooth picture: the averages are the colours (R 203, G 103, B 50), the X byte is the same everywhere, nothing rough", s.r >= 202 && s.r <= 204 && s.g >= 102 && s.g <= 104 && s.b == 50 && s.same == 100 && s.rough < 5 && rgb_plausible(&s));
+  srand(7);
+  for (int i = 0; i < 64 * 64; i++) pic[i] = (u32)rand() ^ (u32)rand() << 15 ^ (u32)rand() << 24;
+  rgb_stats_of(&s, (u8 *)pic, 64, 64, &l);
+  CHECK("noise: the X byte is all over the place, dots differ by about 85, it does not look like a picture", s.same < 20 && s.rough > 60 && !rgb_plausible(&s));
+  for (int i = 0; i < 64 * 64; i++) pic[i] = (pic[i] | 0xFF000000u) & 0xFFFFFFFFu;
+  rgb_stats_of(&s, (u8 *)pic, 64, 64, &l);
+  CHECK("noise with an X byte that is always the same: still rough, still not a picture", s.same == 100 && s.rough > 60 && !rgb_plausible(&s));
+  for (int i = 0; i < 64 * 64; i++) pic[i] = 0xFF000000u | (u32)(i % 2 ? 0x30 : 0x31) << 16 | 0x4040;
+  for (int i = 0; i < 64 * 64; i += 3) pic[i] = (pic[i] & 0x00FFFFFFu) | (u32)(i & 255) << 24;
+  rgb_stats_of(&s, (u8 *)pic, 64, 64, &l);
+  CHECK("smooth colours but an X byte that varies: the 32-bit reading is not taken", s.same < 75 && !rgb_plausible(&s));
+  for (int i = 0; i < 64 * 64; i++) p16[i] = (u16)(0x4208 + (i / 64) / 8);
+  rgb_stats_of(&s, (u8 *)p16, 64, 64, &l2);
+  CHECK("16-bit: no X byte (100 of 100), a smooth picture is one", s.same == 100 && rgb_plausible(&s) && s.rough < 5);
+  rgb_stats_of(&s, (u8 *)p16, 1, 1, &l2);
+  CHECK("a card of one dot has no statistics, and is not a picture", !s.same && !rgb_plausible(&s));
+}
+
 int main(void)
 {
-  colours(); chips(); layers(); card(); render(); nv12(); nv12_place();
+  colours(); chips(); layers(); card(); render(); nv12(); nv12_place(); video_find(); video_buffers(); rgb(); stats();
   printf("%s\n", failed ? "FAILED" : "all ok");
   return failed;
 }

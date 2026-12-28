@@ -1,4 +1,4 @@
-CarPlay+ 1.2.0 | Personal, noncommercial project
+CarPlay+ 1.2.1 | Personal, noncommercial project
 Experimental. Not affiliated with Volvo or Apple.
 
 Copyright (C) 2026 Zephyre195

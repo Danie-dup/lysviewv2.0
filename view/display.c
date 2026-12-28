@@ -14,8 +14,10 @@
  *              unit's own driver (DTD1:) says of them, and whether the layers' addresses change. Nothing is written, nowhere.
  *   DIM_ON:    draws the card.
  *
- * With the car's own decoder (an IHU 3.0, carplay_plane) the picture is not the program's: the decoder gives an address of its NV12 picture (graph30_picture), which is
- * mapped, for reading only, through the same library, and the card is cut out of it. No other change is made for it.
+ * With the car's own decoder (an IHU 3.0, carplay_plane) the picture is not the program's. Run 5 showed that the decoder's own buffer (graph30_picture) is not linear NV12 (it
+ * is noise read so), so the card is cut out of what the unit's renderer puts on the middle screen: the layer of that output that has CarPlay's place and size, whose picture
+ * is plain RGB. Its address is read from the layer's registers each time, mapped for reading only (each distinct buffer once, through the same library), never written, and
+ * only if it is in RAM and not in the picture memory that we draw into. The decoder's own address (NV12) is still looked at and logged by DIM_PROBE. No other change is made for it.
  *
  * Nothing here runs before it is asked for. */
 #include "unit.h"
@@ -195,8 +197,13 @@ enum { PITCH = 2048, MOST_PICTURES = 8, MOST_ROWS = 1088, TRIED_MOST = 896 };
  * after a car has said. */
 static const struct { int coded, rows; } UV_AFTER[] = { { 864, 864 }, { 856, 864 } };
 static const int UV_TRY[] = { 856, 864, 880, 896 };
-static struct { u32 at, bytes; u8 *base, *va; } pic_map[MOST_PICTURES];      /* one map for each distinct address: the decoder turns a few buffers; va 0: not mapped, and not asked again */
-static int pic_maps, pic_next, pic_logs;
+typedef struct { u32 at, bytes; u8 *base, *va; } ram_map;      /* va 0: not mapped, and not asked again */
+typedef struct { ram_map e[MOST_PICTURES]; int n, next; } ram_maps;      /* one map for each distinct address: the decoder turns a few buffers */
+static ram_maps pic_maps_of, video_maps;               /* the decoder's own NV12 (probe only), and the renderer's RGB */
+static int pic_logs;
+static u32 video_plane_said;                           /* a number for the layer and its place that was logged; 0: none */
+static int video_none_said, video_k = -1, video_k_logs, rgb_bpp, rgb_said, rgb_logs;      /* what of the renderer's picture was logged, once each; rgb_bpp: the dots that looked right (0: not decided) */
+static u32 video_rejected;
 
 static int uv_rows(int coded_h)
 {
@@ -204,11 +211,37 @@ static int uv_rows(int coded_h)
   return (coded_h + 15) & ~15;
 }
 
+static void maps_release(ram_maps *t)
+{
+  while (t->n) { t->n--; if (t->e[t->n].base) unmap(t->e[t->n].base); }
+  memset(t, 0, sizeof *t);
+}
+
 static void pictures_release(void)
 {
-  while (pic_maps) { pic_maps--; if (pic_map[pic_maps].base) unmap(pic_map[pic_maps].base); }
-  pic_next = pic_logs = 0;
-  memset(pic_map, 0, sizeof pic_map);
+  maps_release(&pic_maps_of); maps_release(&video_maps);
+  pic_logs = video_plane_said = video_none_said = video_k_logs = rgb_bpp = rgb_said = rgb_logs = 0;
+  video_k = -1; video_rejected = 0;
+}
+
+/* the memory of a picture, mapped for reading (one map for each address, kept in t); 0: it is not to be read. Only if all of it is in RAM, 16-aligned, and none of it is in the
+ * display driver's picture memory, which is what we draw into. fresh: set to 1 if this address was not mapped before */
+static const u8 *ram_read(ram_maps *t, u32 at, u32 bytes, int *fresh)
+{
+  int i = 0;
+  while (i < t->n && (t->e[i].at != at || t->e[i].bytes != bytes)) i++;
+  *fresh = i == t->n;
+  if (i == t->n) {
+    if (t->n < MOST_PICTURES) t->n++;
+    else { i = t->next; t->next = (t->next + 1) % MOST_PICTURES; if (t->e[i].base) unmap(t->e[i].base); }
+    t->e[i].at = at; t->e[i].bytes = bytes; t->e[i].base = t->e[i].va = 0;
+    if (video_buffer_ok(at, bytes, RAM_LO, RAM_HI, window_lo, window_hi)) {      /* the map begins at a page */
+      u32 page = at & ~4095u;
+      t->e[i].base = map(page, at - page + bytes);
+      if (t->e[i].base) t->e[i].va = t->e[i].base + (at - page);
+    }
+  }
+  return t->e[i].va;
 }
 
 static const char *range_of(u32 at)
@@ -251,25 +284,14 @@ static void picture_log(u32 at, const g30_picture *g, int rows, const u8 *va)   
   LOG("%s", line);
 }
 
-/* the picture's memory, mapped for reading (one map for each address, kept); 0: it is not to be read. say: log it again, whatever was logged before */
+/* the decoder's own picture (NV12 by the guess above), mapped for reading. say: log it again, whatever was logged before */
 static const u8 *picture_at(const g30_picture *g, int rows, int say)
 {
   u32 at = g->address, maprows = (u32)(rows > TRIED_MOST ? rows : TRIED_MOST), bytes = (u32)PITCH * maprows * 3 / 2;
-  int i = 0, fresh = 0;
-  while (i < pic_maps && (pic_map[i].at != at || pic_map[i].bytes != bytes)) i++;
-  if (i == pic_maps) {
-    if (pic_maps < MOST_PICTURES) pic_maps++;
-    else { i = pic_next; pic_next = (pic_next + 1) % MOST_PICTURES; if (pic_map[i].base) unmap(pic_map[i].base); }
-    pic_map[i].at = at; pic_map[i].bytes = bytes; pic_map[i].base = pic_map[i].va = 0;
-    if (in_window(at, bytes, RAM_LO, RAM_HI)) {         /* in RAM, 16-aligned, the whole of the brightness and the colours in it; the map begins at a page */
-      u32 page = at & ~4095u;
-      pic_map[i].base = map(page, at - page + bytes);
-      if (pic_map[i].base) pic_map[i].va = pic_map[i].base + (at - page);
-    }
-    fresh = 1;
-  }
-  if ((fresh && pic_logs < MOST_PICTURES) || say) { pic_logs += fresh; picture_log(at, g, rows, pic_map[i].va); }
-  return pic_map[i].va;
+  int fresh;
+  const u8 *va = ram_read(&pic_maps_of, at, bytes, &fresh);
+  if ((fresh && pic_logs < MOST_PICTURES) || say) { pic_logs += fresh; picture_log(at, g, rows, va); }
+  return va;
 }
 
 static int picture_rows(const g30_picture *g)         /* 0: the numbers are not sane */
@@ -288,22 +310,166 @@ static void picture_look(int say)                      /* DIM_PROBE: the picture
   picture_at(&g, rows, say);
 }
 
+/* ---- the car's decoder, from the picture that its renderer puts on the middle screen: a layer with CarPlay's place and size, plain RGB, rows of MWR dots ----
+ * Run 5: the layer was 748 x 856 at 10,56, mode 4001 (DDDF 16/32 bit, no transparent colour), format 2 (EDF RGB888), row 1536 as the log said it (MWR 768 counted as 16-bit dots),
+ * three pictures 0x300000 = 768 * 1024 * 4 apart: so 32 bits a dot, rows of 3072 bytes. Only that is a guess; the first log says what was read. */
+#define DIM_NV12 0                                     /* 1: the card is cut from the decoder's own address (graph30_picture) as NV12. SHORTCUT: off since run 5, whose buffer is not linear NV12 (tiled?); the probe still logs it */
+enum { VIDEO_ROWS = 1024, VIDEO_LOGS = 8 };
+typedef struct { vplane v; u32 at, bytes; int w, h; const u8 *va; } video_pic;      /* w, h: the layer's picture, as CarPlay's size */
+
+static const char *why_not_read(u32 at)
+{
+  return at & 15 ? "not 16-aligned" : at >= window_lo && at < window_hi ? "inside the display's picture window" : at < RAM_LO || at >= RAM_HI ? "not in RAM" : "not all of it is in RAM, or it does not map";
+}
+
+/* 1: the layer that is CarPlay's picture was found by its registers, and the one of its pictures that the chip shows is mapped, for reading only. say: log it all again */
+static int video_source(video_pic *vp, int say)
+{
+  vplane v[MOST_PLANES];
+  u32 dssr[MOST_PLANES], group_dssr[MOST_PLANES];
+  int count = 0, outs[MOST_PLANES];
+  const int x = carplay_x, y = carplay_y, w = carplay_w, h = carplay_h;
+  if (!chip || !du || !w || !clock_runs()) return 0;
+  for (int out = 0; out < chip->outputs; out++) {
+    if (stopped & chip->stop_mask[out]) continue;
+    u32 t = chip->out_off[out], g = chip->group_off[out], order = REG(chip->order_reg[out]);
+    if (du_size_class((int)(REG(t + 0x44) - REG(t + 0x40)), (int)(REG(t + 0x4C) - REG(t + 0x48))) != DU_MIDDLE) continue;      /* the middle screen's output */
+    for (int i = 7; i >= 0 && count < MOST_PLANES; i--) {      /* the layers that it lists */
+      int n = (int)(order >> (i * 4) & 15);
+      if (n < 1 || n > 8) continue;
+      u32 r = g + (u32)n * 0x100;
+      vplane q = { n, (int)REG(r + 0x18), (int)REG(r + 0x1C), (int)REG(r + 0x10), (int)REG(r + 0x14), REG(r), REG(r + 0x90), REG(r + 4), REG(r + 0x30), REG(r + 0x34), { REG(r + 0x20), REG(r + 0x24), REG(r + 0x28) } };
+      v[count] = q; outs[count] = out; dssr[count] = REG(chip->dssr_off[out]); group_dssr[count++] = REG(g + 8);
+    }
+  }
+  const char *why = "", *how = "";
+  int k = video_pick(v, count, x, y, w, h, &why);
+  if (k < 0) {
+    if (say || !video_none_said) { video_none_said = 1; video_plane_said = 0; LOG("[dim] no layer of the middle screen is CarPlay's picture (%d,%d %dx%d): %s; %d layers are listed", x, y, w, h, why, count); }
+    return 0;
+  }
+  video_none_said = 0;
+  const vplane *q = &v[k];
+  int shown = video_shown(q->dsa, dssr[k], q->n, &how);
+  u32 key = (((((u32)q->n * 31 + (u32)q->x) * 31 + (u32)q->y) * 31 + (u32)q->w) * 31 + (u32)q->h) | 1;      /* this layer in this place */
+  if (say || video_plane_said != key) {
+    video_plane_said = key;
+    LOG("[dim] the card is read from layer %d of output %d (the middle screen): %d x %d at %d,%d from %u,%u, mode %x, format %x, MWR %u: %s", q->n, outs[k], q->w, q->h, q->x, q->y, q->spx, q->spy, q->mode, q->format, q->mwr, why);
+  }
+  if (say || shown != video_k) {                       /* the first look, and then each time that the chip is seen to show another one, a few times */
+    if (video_k_logs < VIDEO_LOGS || say) LOG("[dim] layer %d: DSA0R %x DSA1R %x DSA2R %x, DSSR %x (the group's %x): the chip shows %s -> picture %d", q->n, q->dsa[0], q->dsa[1], q->dsa[2], dssr[k], group_dssr[k], how, shown);
+    video_k_logs += !say; video_k = shown;
+  }
+  if (shown < 0 || q->w < 1 || q->h < 1 || q->h > 2048 || !q->mwr || q->mwr > 4096) return 0;
+  u32 rows = (u32)q->h + q->spy > VIDEO_ROWS ? (u32)q->h + q->spy : VIDEO_ROWS, at = q->dsa[shown], bytes = q->mwr * 4 * rows;      /* the 32-bit rows; the 16-bit reading is inside them */
+  if (!video_buffer_ok(at, bytes, RAM_LO, RAM_HI, window_lo, window_hi)) {
+    if (video_rejected != at || say) { video_rejected = at; LOG("[dim] the picture at %x (%u bytes) is not read: %s", at, bytes, why_not_read(at)); }
+    return 0;
+  }
+  int fresh;
+  const u8 *va = ram_read(&video_maps, at, bytes, &fresh);
+  if (fresh) LOG("[dim] the picture at %x is mapped, for reading only: %u bytes (%d of the layer's pictures)", at, bytes, video_maps.n);
+  if (!va) return 0;
+  vp->v = *q; vp->at = at; vp->bytes = bytes; vp->w = q->w; vp->h = q->h; vp->va = va;
+  return 1;
+}
+
+static void dots_log(const video_pic *vp, const rgb_layout *l, int row)      /* the first 16 dots of a row, as the words that they are */
+{
+  char line[260];
+  u32 at = l->start + (u32)row * (u32)l->pitch;
+  int o = fmt(line, sizeof line, "[dim] row %d, the first 16 dots, %d bytes a dot, rows of %d bytes:", row, l->bpp, l->pitch);
+  if (l->pitch < 1 || (u64)at + 16u * (u64)l->bpp > vp->bytes) { LOG("%s outside the picture", line); return; }
+  for (int i = 0; i < 16; i++)
+    o += l->bpp == 4 ? fmt(line + o, (int)sizeof line - o, " %08x", *(volatile const u32 *)(vp->va + at + 4 * i)) : fmt(line + o, (int)sizeof line - o, " %04x", *(volatile const u16 *)(vp->va + at + 2 * i));
+  LOG("%s", line);
+}
+
+static void stats_log(const rgb_layout *l, const rgb_stats *s, const dim_rect *c)
+{
+  LOG("[dim] the card (%d x %d at %d,%d) as %d-bit dots: averages R %d G %d B %d; %d of 100 dots have the most common X byte; a dot differs from its neighbour by %d: %s", c->w, c->h, c->x, c->y, l->bpp * 8,
+      s->r, s->g, s->b, s->same, s->rough, rgb_plausible(s) ? "looks like a picture" : "looks wrong");
+}
+
+/* The card's rows of the picture, copied to out (c.w * c.h * bpp bytes) as 32-bit dots, or as 16-bit ones (RGB565, rows of MWR * 2 bytes) if the 32-bit reading looks wrong: noise,
+ * or an X byte that is all over the place. SHORTCUT: a guess that has two readings and no more; the byte order of 32-bit dots is rgb_layout_of's (B G R X in memory). The first
+ * log has 16 dots of three rows and the averages, which say which reading is wrong; a table of orders if a car log asks for it.
+ * Returns the bytes a dot (4 or 2) and the layout, 0: nothing is copied. */
+static int video_copy(const video_pic *vp, const dim_rect *c, u8 *out, rgb_layout *taken)
+{
+  const u32 edf = vp->v.format & 7;
+  const int first = rgb_bpp ? rgb_bpp : edf >= 1 && edf <= 3 ? 4 : 2, bpp[2] = { first, 6 - first };      /* the registers: EDF 1 to 3 is 32 bits */
+  rgb_layout l[2];
+  rgb_stats st[2] = { { 0, 0, 0, 255, 0 }, { 0, 0, 0, 255, 0 } };
+  int ok[2] = { 0, 0 }, tried = 0, pick = 0;
+  if (!rgb_said) { l[0] = rgb_layout_of(&vp->v, first); dots_log(vp, &l[0], 0); dots_log(vp, &l[0], 428); dots_log(vp, &l[0], 800); }
+  for (int k = 0; k < 2; k++) {
+    l[k] = rgb_layout_of(&vp->v, bpp[k]);
+    ok[k] = card_rgb(out, vp->va, vp->bytes, &l[k], c, copy_fast);
+    tried = k + 1;
+    if (ok[k]) rgb_stats_of(&st[k], out, c->w, c->h, &l[k]);
+    if (ok[0] && rgb_plausible(&st[0])) break;         /* the first reading is a picture */
+  }
+  if (tried == 2 && ok[1] && (!ok[0] || (rgb_plausible(&st[1]) && st[1].rough < st[0].rough))) pick = 1;      /* the other only if it is one, and smoother */
+  if (!ok[pick]) return 0;
+  if (pick != tried - 1) card_rgb(out, vp->va, vp->bytes, &l[pick], c, copy_fast);
+  if (rgb_plausible(&st[pick])) rgb_bpp = bpp[pick];
+  if (!rgb_said || (rgb_said != bpp[pick] && rgb_logs++ < VIDEO_LOGS)) {
+    for (int k = 0; k < tried; k++) if (ok[k]) stats_log(&l[k], &st[k], c);
+    if (pick) { dots_log(vp, &l[pick], 0); dots_log(vp, &l[pick], 428); dots_log(vp, &l[pick], 800); }      /* the first reading's dots were logged before */
+    LOG("[dim] the card is read as %d-bit dots, rows of %d bytes%s", bpp[pick] * 8, l[pick].pitch, rgb_plausible(&st[pick]) ? "" : ": neither reading looks like a picture, this is the smoother");
+    rgb_said = bpp[pick];
+  }
+  *taken = l[pick];
+  return bpp[pick];
+}
+
 static unsigned latest(void)                           /* a number that changes with each new picture */
 {
   g30_picture g;
+#if DIM_NV12
   return carplay_plane ? (graph30_picture(&g) ? g.number : 0) : video_pictures;
+#else
+  return carplay_plane ? (graph30_picture(&g) ? g.number : 0) + GetTickCount() / 1000 : video_pictures;      /* the renderer shows a picture a little after the decoder has made it: so the card is also looked at once a second */
+#endif
+}
+
+static u8 card_bpp;                                    /* 0: the card is NV12 planes (the processor's decoder), else the bytes a dot of the copy */
+static rgb_layout card_layout;
+
+static void video_look(void)                           /* DIM_PROBE: the layer is found, its picture mapped for reading and looked at, and logged; nothing else */
+{
+  video_pic vp;
+  rgb_layout l;
+  memset(&vp, 0, sizeof vp);
+  if (!carplay_w || !video_source(&vp, 1)) return;
+  dim_rect c = card_crop(vp.w, vp.h);
+  u8 *tmp = c.w ? ihu_alloc((u32)c.w * (u32)c.h * 4) : 0;
+  if (!tmp) return;
+  video_copy(&vp, &c, tmp, &l);
+  ihu_free(tmp);
 }
 
 static int card_fetch(unsigned *number)                /* 1: a new card, 0: as it was, -1: there is none */
 {
-  int pw = 0, ph = 0, rows = 0;
-  g30_picture g = { 0 };
+  int pw = 0, ph = 0, bpp = 0;
+  video_pic vp;
+  rgb_layout layout = { 0 };
   const int plane = carplay_plane;
+  const unsigned seen = latest();
+  memset(&vp, 0, sizeof vp);
+#if DIM_NV12
+  int rows = 0;
+  g30_picture g = { 0 };
   if (plane ? !graph30_picture(&g) || !(rows = picture_rows(&g)) : !video_dims(&pw, &ph)) return -1;
   if (plane) { pw = g.w; ph = g.h; }
+#else
+  if (plane ? !video_source(&vp, 0) : !video_dims(&pw, &ph)) return -1;
+  if (plane) { pw = vp.w; ph = vp.h; }
+#endif
   dim_rect c = card_crop(pw, ph);
   if (!c.w) return -1;
-  u32 need = (u32)c.w * (u32)c.h / 2 * 3;
+  u32 need = plane && !DIM_NV12 ? (u32)c.w * (u32)c.h * 4 : (u32)c.w * (u32)c.h / 2 * 3;
   if (need > card_room) {
     if (card_cur) ihu_free(card_cur);
     if (card_tmp) ihu_free(card_tmp);
@@ -311,16 +477,22 @@ static int card_fetch(unsigned *number)                /* 1: a new card, 0: as i
     if (!card_room) { LOGE("[dim] no memory for the card"); return -1; }
   }
   if (plane) {
+#if DIM_NV12
     const u8 *va = picture_at(&g, rows, 0);
     if (!va || !card_nv12(card_tmp, va, va + (size_t)PITCH * (size_t)rows, PITCH, g.from, &c, copy_fast)) return -1;
     *number = g.number;
+#else
+    if (!(bpp = video_copy(&vp, &c, card_tmp, &layout))) return -1;
+    *number = seen;
+#endif
   } else {
     if (!video_crop(c.x, c.y, c.w, c.h, card_tmp, card_room, number)) return -1;
     *number = video_pictures;
   }
-  if (card_dim.w == c.w && card_dim.h == c.h && !memcmp(card_cur, card_tmp, need)) return 0;
+  need = bpp ? (u32)c.w * (u32)c.h * (u32)bpp : (u32)c.w * (u32)c.h / 2 * 3;
+  if (card_dim.w == c.w && card_dim.h == c.h && card_bpp == bpp && !memcmp(card_cur, card_tmp, need)) return 0;
   u8 *keep = card_cur;
-  card_cur = card_tmp; card_tmp = keep; card_dim = c;
+  card_cur = card_tmp; card_tmp = keep; card_dim = c; card_bpp = (u8)bpp; card_layout = layout;
   return 1;
 }
 
@@ -347,6 +519,7 @@ static int make_ready(const plane *p)
   to.x += seen.x; to.y += seen.y;
   card_src s = { card_cur, card_cur + card_dim.w * card_dim.h, card_cur + card_dim.w * card_dim.h + card_dim.w / 2 * (card_dim.h / 2), card_dim.w, card_dim.w / 2, card_dim.w, card_dim.h };
   if (pattern_until && (int)(pattern_until - GetTickCount()) > 0) pattern(p);
+  else if (card_bpp) card_render_rgb(ready, p->w, p->h, &to, card_cur, card_dim.w, card_dim.h, &card_layout);
   else card_render(ready, p->w, p->h, &to, &s);
   return 1;
 }
@@ -764,7 +937,7 @@ static void probe_report(int full)
   int n = planes(p, 1);
   LOG("[dim] outputs of the size of a driver display: %d", drivers);
   if (!chip->zephyre) { probe_registers(); probe_driver(); probe_memory(p, n); }
-  if (carplay_plane) picture_look(1);                  /* the car's decoder: where its picture lies, read through a map that is only read */
+  if (carplay_plane) { video_look(); picture_look(1); }      /* the car's decoder: the renderer's picture, and where the decoder's own lies, read through a map that is only read */
   say_changes();
 }
 

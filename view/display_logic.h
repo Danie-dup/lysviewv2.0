@@ -48,3 +48,28 @@ int card_nv12(u8 *out, const u8 *y, const u8 *uv, int pitch, int col, const dim_
 void card_render(u32 *out, int plane_w, int plane_h, const dim_rect *to, const card_src *s);      /* ARGB8888, the rest black */
 u32 colour(int kind, int r, int g, int b);
 void yuv_rgb(int y, int u, int v, int *r, int *g, int *b);
+
+/* ---- the card out of the picture that the unit's renderer puts on the middle screen: plain RGB, linear (run 5: the decoder's own NV12 buffer is not linear) ---- */
+/* a layer of the middle screen's output, as its registers say (PnMR, PnDDCR4, PnMWR, PnSPXR, PnSPYR, PnDSA0R..PnDSA2R; x, y: PnDPXR, PnDPYR) */
+typedef struct { int n, x, y, w, h; u32 mode, format, mwr, spx, spy, dsa[3]; } vplane;
+/* Which of these is CarPlay's picture: first one whose place and size are exactly x, y, w, h; else one that is not layer 1 or 5 (the whole-screen layers) and is w wide.
+ * Index, or -1. why: what decided it (a text that stays valid). */
+int video_pick(const vplane *v, int count, int x, int y, int w, int h, const char **why);
+/* Which of its three pictures the chip shows: 0 to 2, or -1 if there is none. Layer n's bit in DSSR (DSSR_DFB(n), bit n + 15) says DSA1R (1) or DSA0R (0); an address that is 0 is none.
+ * SHORTCUT: two of three; DSA2R is never taken. The first car log says (DSA0R DSA1R DSA2R and DSSR are logged) if the renderer's three pictures are shown by one bit. */
+int video_shown(const u32 dsa[3], u32 dssr, int n, const char **how);
+/* a picture that may be read: all of it in RAM, 16-aligned, and none of it in the display driver's own picture memory (win_lo..win_hi), which is what we draw into */
+int video_buffer_ok(u32 at, u32 bytes, u32 ram_lo, u32 ram_hi, u32 win_lo, u32 win_hi);
+
+/* how dots lie in memory. bpp 4: a u32 a dot, the colours at the shifts (B G R X in memory on this little-endian CPU is u32 0xXXRRGGBB: 16, 8, 0); bpp 2: RGB565 */
+typedef struct { int bpp, pitch; u32 start; int rs, gs, bs; } rgb_layout;      /* start: bytes from the picture's first byte to its first dot (PnSPXR, PnSPYR); pitch 0: the numbers are not sane */
+rgb_layout rgb_layout_of(const vplane *v, int bpp);    /* the row is MWR dots of bpp bytes (MWR counts dots; a 32-bit layer counts its first row double in SPYR, as plane_geometry does) */
+/* The card's rows (c is in the picture's dots, from card_crop) copied to out, in rows of c->w * bpp bytes. pic has `bytes` bytes. 1: done; 0: the numbers do not fit, nothing is read. */
+int card_rgb(u8 *out, const u8 *pic, u32 bytes, const rgb_layout *l, const dim_rect *c, void *(*copy)(void *, const void *, size_t));
+/* ARGB8888, the rest black. src: w x h dots as card_rgb made them. Made smaller by the mean of the dots that a dot covers, which keeps writing readable; larger or equal: the nearest dot */
+void card_render_rgb(u32 *out, int plane_w, int plane_h, const dim_rect *to, const u8 *src, int w, int h, const rgb_layout *l);
+/* what a copy of the card is like, from every fourth row and column: the mean of each colour, how much a dot differs from its right neighbour (0 to 255, noise is about 85), and how
+ * many of 100 dots have the most common X byte (the byte that is no colour; 100 for 16-bit dots) */
+typedef struct { int r, g, b, rough, same; } rgb_stats;
+void rgb_stats_of(rgb_stats *s, const u8 *src, int w, int h, const rgb_layout *l);
+int rgb_plausible(const rgb_stats *s);                 /* 1: a picture. 0: noise, or an X byte that is all over the place */
