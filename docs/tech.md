@@ -94,8 +94,24 @@ switches back to ARM the same way, using the `lr` the original `bl` set.
 
 - H3 not patched (see above). Ceiling: the phone may not see `enabledFeatures` before offering stream 111. Upgrade path: disassemble RVA
   `0xBE1C..0xBE24` to confirm the stack slot, then add a fourth hook following the same pattern.
-- No second, independent FFmpeg decoder instance for the captured stream (`ihu/h264/h264.c`'s worker threads/allocator are one set of
-  file-scope globals, not per-instance, unlike Zephyre's OMX hardware path that `map_video.c`'s trick relies on). Ceiling: the iPhone's own
-  picture is captured, decrypted and counted, but never decoded or drawn this release. Upgrade path: see `second30.c`'s own header comment.
+- The iPhone's own picture is decoded by `video.c`'s one decoder (no second FFmpeg instance: `ihu/h264/h264.c` keeps its worker threads and allocator in
+  file-scope globals), so only while the main picture is on the car's own decoder (`carplay_plane`) and `video.c` is idle. If the main picture
+  needs `video.c`, the second stream is dropped for the rest of the connection and the 1.2.2 copy path is used. Ceiling: a processor-decoded main
+  picture (setting, or the car's decoder not joining) never has a second screen. No key picture is asked for (the iPhone sends one at the start of its stream
+  only), so a stream that starts before the main picture is on the car's decoder waits in the 384 KB ring and is given up if that takes too long.
+  Upgrade path: keep the last key picture while waiting, or find the 3.0's SEND_COMMAND address and ask for one.
 - The driver display's physical size in millimetres for the IHU 3.0 (`second30.c`'s `wanted_size()`) is a proportional guess from the
   centre screen's own measured 134 x 86 mm, not a measurement of the driver display's own glass. Upgrade path: measure it on a car.
+
+### Stage 3: how the iPhone's own picture is decoded and drawn (view/video.c, second30.c, display.c)
+
+Nothing here calls an outside API that was not already used: `video_start`/`video_push` and `video_dims`/`video_crop` are this project's own (view/unit.h).
+- Ring record `{u32 length, u32 kind, data padded to 4}`; kind 1 is the settings, an `avcC` record (`01 profile compat level FF E1 <u16 len> SPS 01 <u16 len> PPS`), kind 0 a
+  picture as the iPhone sends it: units each with a 4-byte big-endian length (`set_start_codes`, carplay.c, turns them into start codes, as for the main picture).
+  `second_avcc_units` (second_ring.c, tested on a PC) turns the settings into SPS + PPS with start codes; the SPS gives the size (`h264_read_sps`).
+- `video.c` has one user at a time. `video_second_start/push/stop/owns/free/dims/crop` are the second stream's; `video_start` (the main picture) takes the decoder over
+  from it (`claim()`), after which `video_second_push` returns 0, and `video_stop` (main) does nothing while the second stream has it. The second stream's pictures are
+  counted in `video_second_pictures`, never in `video_pictures` (carplay.c's watch over the main stream reads that), and `video_take` (the window) returns nothing for it.
+- The 3.0's `DipoClient.dll` hooks were found never to switch on (`second30.on` was never written); `install()` now writes 1 and `second_beat()` writes the setting.
+- Tests: `tests/test_unit.py ownpicture ownguard ownprocessor` (`@3.0`), with `tests/data/own.h264` (448 x 352, four colour quadrants and a white marker, made with
+  `x264 --input-res 448x352 --fps 30 --profile high --keyint 30 --bframes 0 --ref 1 --qp 12 --no-scenecut --frames 6`) and `tests/data/phone.h264` (748 x 856).
