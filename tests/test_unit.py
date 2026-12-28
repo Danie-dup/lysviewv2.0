@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Runs the very file for the unit (CarPlay+, ViewProcess of app.conf: Lysview.exe), in an ARM emulator.
 
-  python build.py && python tests/test_unit.py [story] [-v]        needs: pip install "unicorn>=2"
+  python build.py && python build.py --fake30 && python tests/test_unit.py [story] [-v]        needs: pip install "unicorn>=2"
 
 Windows CE, Qt, OpenGL ES and the decoder are stand-ins, from SensusAuto's tests/emulate.py (GPL 2.0). The unit's CarPlay program, its menu,
-its player and the iPhone are stand-ins too, made after what the programs of an IHU 3.2 and a 3.0 do. So this shows that the program does what it
+its player and the iPhone are stand-ins too, made after what the programs of an IHU 3.2 and a 3.0 do; in the stories of the car's own decoder on a 3.0
+(PLANE_STORIES), a stand-in takes the place of view/graph30.c as well (test_graph30.py is for that). So this shows that the program does what it
 should with them, not that the unit behaves like them. Time is made up."""
 import hashlib
 import os
@@ -16,19 +17,22 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 
 STORIES = ["show", "small", "menu", "jam", "silent", "nothing", "gone", "stale", "other", "closed", "refused", "back", "busy", "chosen", "words", "leave", "own", "faster", "clock", "swipes", "broken", "early", "again", "replug", "handed", "nolist"]
-STORIES += [s + "@3.0" for s in STORIES] + ["soft@3.0", "hurt@3.0", "lag@3.0", "late@3.0", "slow", "slow@3.0", "race", "race@3.0", "race2@3.0", "quick", "quick@3.0", "steady@3.0"]              # the same with the other known unit, and its own: no decoder library
+STORIES += [s + "@3.0" for s in STORIES] + ["soft@3.0", "hurt@3.0", "lag@3.0", "late@3.0", "slow", "slow@3.0", "race", "race@3.0", "race2@3.0", "quick", "quick@3.0", "steady@3.0"]
+PLANE_STORIES = ["plane", "covered", "coveredlong", "notjoined", "nokey", "opening", "playerless", "planecpu", "planebroken", "planedim"]      # the car's own decoder, on a 3.0 that has no libomxr_core.dll
+STORIES += [s + "@3.0" for s in PLANE_STORIES]              # the same with the other known unit, and its own: no decoder library
 if len(sys.argv) < 2 or sys.argv[1] not in STORIES:
     with ThreadPoolExecutor(min(len(STORIES), os.cpu_count() or 1)) as pool:       # each story is a program of its own
         done = list(pool.map(lambda s: subprocess.run([sys.executable, __file__, s] + sys.argv[1:], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT), STORIES))
     print("".join(d.stdout for d in done), end="")
     sys.exit("FAILED" if any(d.returncode for d in done) else 0)
 
-from unicorn import Uc, UcError, UC_ARCH_ARM, UC_HOOK_CODE, UC_MODE_THUMB  # noqa: E402
+from unicorn import Uc, UcError, UC_ARCH_ARM, UC_HOOK_CODE, UC_HOOK_MEM_WRITE, UC_MODE_THUMB  # noqa: E402
 from unicorn.arm_const import *  # noqa: E402, F403
 
 (STORY, _, MODEL), VERBOSE = sys.argv[1].partition("@"), "-v" in sys.argv
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PKG = os.path.join(ROOT, "build", "pkg")
+PLANE = STORY in ("plane", "covered", "coveredlong", "notjoined", "nokey", "opening", "playerless", "planecpu", "planebroken", "planedim")
+PKG = os.path.join(ROOT, "build", "fake30" if PLANE else "", "pkg")
 UNIT = os.path.join(ROOT, "build", "test", sys.argv[1])
 HOME = "\\HDD3\\Qt\\0x000000B9\\"
 EXE = "Lysview.exe"
@@ -50,7 +54,7 @@ shutil.copytree(PKG, real(HOME + "app"))
 
 # ---- the processor and its memory ----
 uc = Uc(UC_ARCH_ARM, UC_MODE_THUMB)
-uc.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A15)
+uc.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A9 if MODEL else UC_CPU_ARM_CORTEX_A15)      # a 3.0's refuses sdiv, udiv and vfma
 uc.reg_write(UC_ARM_REG_C1_C0_2, uc.reg_read(UC_ARM_REG_C1_C0_2) | (0xF << 20))
 uc.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
 u32 = lambda a: struct.unpack("<I", uc.mem_read(a, 4))[0]
@@ -308,7 +312,7 @@ def on_call(_uc, at, _size, _):
     # programs and libraries
     elif n == "CreateThread": r = handle("thread"); born.append((arg(2), arg(3))); arg(5) and w32(arg(5), 0x500)
     elif n in ("CeSetThreadPriority", "AddVectoredExceptionHandler"): r = 1
-    elif n == "LoadLibraryW": r = 0 if REAL and wstr(arg(0)) == "libomxr_core.dll" else handle(wstr(arg(0)))
+    elif n == "LoadLibraryW": r = 0 if (REAL or PLANE) and wstr(arg(0)) == "libomxr_core.dll" else handle(wstr(arg(0)))
     elif n == "GetProcAddressW": r = stub(wstr(arg(1)))
     elif n == "CeGetTotalProcessors": r = 4
     elif n == "CeGetIdleTimeEx": assert 1 <= arg(0) <= 4; w32(arg(1), int(now) * arg(0) // 5); r = 1
@@ -404,7 +408,7 @@ def on_call(_uc, at, _size, _):
     elif n == "glGetError": r, GPU.error = GPU.error, 0
     elif n == "glTexImage2D": drawn[arg(6)] = (arg(3), arg(4), bytes(uc.mem_read(arg(8), 8))); GPU.fill(arg(3), arg(4), arg(6), arg(8))
     elif n == "glViewport": drawn["last"] = tuple(arg(i) for i in range(4))
-    elif n == "glDrawArrays": drawn["at"] = drawn["last"]; drawn["n"] = drawn.get("n", 0) + 1; drawn["when"] = now; GPU.draw()
+    elif n == "glDrawArrays": drawn["at"] = drawn["last"]; drawn["n"] = drawn.get("n", 0) + 1; drawn["when"] = now; GPU.draws += 1; GPU.draw()
     uc.reg_write(R[0], int(r) & 0xFFFFFFFF)
 
 
@@ -426,6 +430,7 @@ class GPU:
     """what is bound, what each texture is of, and how long it takes to fill one. Textures 11 to 19 are brightness and one or two colours of the three ways"""
     unit, bound, size, of, lost, wrong, error, no_bgra = 0, [0] * 4, {}, {}, 0, [], 0, False
     planes = {}
+    draws = 0                                         # how often the window drew a picture of its own
     cost = 0, 0, 0                                    # ms, for each way
 
     @staticmethod
@@ -442,7 +447,7 @@ class GPU:
         if (b != a + 1 or GPU.of.get(a) is None or GPU.of[a] != GPU.of.get(b)): GPU.wrong.append(("of two pictures", a, b))
 
 
-REAL, shown = STORY in ("soft", "hurt", "lag"), []         # a real video, decoded by the program itself
+REAL, shown = STORY in ("soft", "hurt", "lag", "notjoined", "planecpu"), []         # a real video, decoded by the program itself
 if REAL:
     DATA = os.path.join(ROOT, "tests", "data")
     WANT = open(os.path.join(DATA, "phone.md5")).read().split()
@@ -656,6 +661,60 @@ class Car:
 uc.hook_add(UC_HOOK_CODE, on_call, begin=STUBS, end=STUBS + 0xEFFF)
 
 
+class Plane:
+    """an IHU 3.0's filters and its video plane, as far as view/graph30.h promises: tests/fake_graph30.c. What it is given and shows is noted where the
+    stories look for it on a 3.2: Decoder.given, Decoder.freed, drawn"""
+    BOX, NONE, READY, PICTURE, FAILED = 0x71000000, 0, 2, 3, 4
+    state, opened, place, places, shown, waiting, begun, settings, checked, tidied, ended = 0, [], None, [], 0, 0, False, b"", 0, 0, 0
+    due, early, anew, ends = None, [], 0, []          # the size that is expected, and what of it came before the filters were joined
+    joins, busy_until, covered, gone, wants_key, alone, deaf, broken = True, 0, False, False, False, False, False, False      # what the stories set
+
+    def open(*a):
+        p = Plane; assert p.state == p.NONE and not p.ended, "it is open"
+        if p.covered or now < p.busy_until: return -1
+        assert a[0] <= 748 and a[2:] == (0, a[0], 748, 856), "opened for %s" % (a,)
+        p.opened.append(a); p.shown, p.waiting, p.begun, p.settings, p.gone, p.state = 0, 0, False, b"", False, p.READY if p.joins else p.FAILED
+        assert p.due == a[:2], "opened for %s, and %s is expected" % (a[:2], p.due)
+        early, p.early = p.early, []
+        if p.joins: [p.take(b) for b in early]
+        return int(p.joins)
+    def give(at, n, *_):
+        p, b = Plane, bytes(uc.mem_read(at, n)); assert p.due, "nothing is expected"
+        if p.state == p.NONE or p.old: p.early.append(b)
+        else: p.take(b)
+        return 0
+    old = False                                       # the filters that are there are those of the last stream
+    def expect(w, h, *_): p = Plane; p.due, p.early, p.old = (w, h) if w else None, [], p.state != p.NONE; return 0
+    def fresh(*_): Plane.anew += 1; return 0
+    def take(b):
+        p = Plane; kinds = [b[i + 4] & 31 for i in range(len(b) - 4) if b[i:i + 4] == b"\0\0\0\1"]
+        assert p.state in (p.READY, p.PICTURE), "nothing is open"
+        if not {1, 5} & set(kinds): p.settings += b; return 0
+        Decoder.given.append(p.settings + b); p.settings = b""
+        p.begun |= 5 in kinds; p.waiting += p.begun; p.show(); return 0
+    def show():                                                              # what came before there was a place for it is kept
+        p = Plane
+        if p.covered and p.state != p.NONE: p.gone = True                                            # it steps aside, and what is made anew begins with a whole picture
+        if p.waiting and p.place and not p.deaf and not p.gone: p.shown += p.waiting; p.waiting, p.state = 0, p.PICTURE; drawn["at"] = place_of(*p.place); drawn["n"] = p.shown
+    def close(*_):
+        p = Plane
+        if p.state != p.NONE: p.state, p.gone, p.old = p.NONE, False, False; Decoder.freed += 1; p.at_close = p.place
+        return 1
+    def put(x, y, w, h, *_): Plane.place = (x, y, w, h) if w else None; Plane.places.append(Plane.place); Plane.show(); return 0
+    def tidy(*_): Plane.tidied += 1; return 0
+    def check(*_): Plane.checked += 1; return 0
+    def end(*_): Plane.ended += 1; Plane.size_then = picture_size(), told(); assert Plane.state == Plane.NONE, "the decoder is still open"; return 1
+    def state_now(*_): return Plane.FAILED if Plane.broken else Plane.state
+    CALLS = [open, give, close, state_now, lambda *_: Plane.shown, lambda *_: Plane.alone, lambda *_: len(Plane.early) or Plane.waiting, lambda *_: 120 - len(Plane.early), lambda *_: Plane.wants_key or Plane.gone and not Plane.covered, put, tidy, lambda *_: Plane.covered, check, end, expect, fresh]
+
+    def called(_uc, _kind, _at, _size, what, _): w32(Plane.BOX, int(Plane.CALLS[what - 1](*struct.unpack("<6i", uc.mem_read(Plane.BOX + 4, 24)))))
+
+
+if PLANE:
+    uc.mem_map(Plane.BOX, 0x1000)
+    uc.hook_add(UC_HOOK_MEM_WRITE, Plane.called, begin=Plane.BOX + 28, end=Plane.BOX + 28)
+
+
 def decode(d_):
     while d_.state == 3 and d_.inputs and d_.free_out and now >= d_.ready:
         d_.ready = now + d_.delay
@@ -741,6 +800,7 @@ def start(before=lambda: None):
     for old in ("SD2#APL#DiPO.exe", "programs.txt", "copy-0001.log"): put(HOME + "data\\out\\" + old, b"old")
     layout = (8, 320, 748, 576, 8, 499, 3)
     cmd = alloc(256); wput(cmd, '0x00000004 0x000000B9 "" "" 0:3:1:0:0x0a:2')
+    if MODEL and STORY in ("soft", "hurt", "lag", "planecpu"): put(HOME + "data\\settings", b"001100011")      # the decoder: the processor's; else the car's would be asked for, which these stories do not have
     Car.begin(); before()
     gui = Thread(base + entry, (1, 0, cmd), "first thread")
     check(EXE + " starts", run(gui) == "exec")
@@ -898,7 +958,7 @@ AUTO = 1 << 8                                      # the setting after the drive
 def chosen():
     kept = lambda: open(real(HOME + "data\\settings")).read()
     connected(); check("what is chosen is told to the page", props["chosen"] == 0b01100 | AUTO, props)
-    press(20, 1); advance(500); check("three points for two: kept, and for the next connection of the iPhone", until(lambda: told() == (1122, 1284, 134, 153), 2000) and kept() == "10110001" and picture_size() == Car.OURS and props["chosen"] == 0b01101 | AUTO, (told(), kept(), props))
+    press(20, 1); advance(500); check("three points for two: kept, and for the next connection of the iPhone", until(lambda: told() == (1122, 1284, 134, 153), 2000) and kept() == "101100010" and picture_size() == Car.OURS and props["chosen"] == 0b01101 | AUTO, (told(), kept(), props))
     Car.put(Car.CLIENT + 0x160, *Car.UNIT); live(); advance(1000)      # as when the app was closed and opened again
     check("an iPhone that is connected keeps the size it has, whatever is chosen", picture_size() == Car.OURS and told() == (1122, 1284, 134, 153), (picture_size(), told()))
     press(2, 0); advance(500); Car.unplug(); advance(1500); Car.connect()
@@ -906,14 +966,16 @@ def chosen():
     live(); advance(1500)
     check("its picture is drawn smaller, over the same place", drawn["at"] == place_of(10, 56, 748, 856) and Decoder.ports[1][12:14] == [1136, 1296] and GPU.size[11][1] == 1284 and 1122 <= GPU.size[11][0] <= 1152, (drawn, Decoder.ports, GPU.size))
     check("and touches are taken there", struct.unpack_from("<4I", Car.mem, Car.INPUT + 0xC) == (10, 56, 748, 856))
-    press(20, 0); press(21, 1); check("back, and 60 a second", until(lambda: told() == Car.OURS[:4], 2000) and kept() == "01110001" and picture_size()[0] == 1122, (told(), kept(), picture_size()))
+    press(20, 0); press(21, 1); check("back, and 60 a second", until(lambda: told() == Car.OURS[:4], 2000) and kept() == "011100010" and picture_size()[0] == 1122, (told(), kept(), picture_size()))
     press(2, 0); Car.unplug(); advance(1500); check("without an iPhone the settings follow", picture_size() == Car.OURS[:5] + (60,), picture_size())
-    press(23, 0); Car.connect(); advance(1500); GPU.of.clear(); live(); advance(1500); check("the plain way only", set(GPU.of) == {11, 12} and kept() == "01100001", (GPU.of, kept()))
-    press(26, 2); advance(500); check("the driver display: on is kept as a 2, and told to the page as two bits", kept() == "01100021" and until(lambda: props["chosen"] >> 6 & 3 == 2, 2000), (kept(), props))
-    press(26, 9); advance(500); check("a value that is too large is 2", kept() == "01100021", kept())
+    press(23, 0); Car.connect(); advance(1500); GPU.of.clear(); live(); advance(1500); check("the plain way only", set(GPU.of) == {11, 12} and kept() == "011000010", (GPU.of, kept()))
+    press(26, 2); advance(500); check("the driver display: on is kept as a 2, and told to the page as two bits", kept() == "011000210" and until(lambda: props["chosen"] >> 6 & 3 == 2, 2000), (kept(), props))
+    press(26, 9); advance(500); check("a value that is too large is 2", kept() == "011000210", kept())
     check("with no memory of the unit to read, the driver display does nothing else", "[layer] the unit's memory cannot be had" in the_log() and "[dim]" not in the_log() and "[screen] output" not in the_log(), the_log()[-600:])
-    press(26, 0); advance(500); check("and off again", kept() == "01100001", kept())
-    press(27, 0); advance(500); check("open CarPlay at once is the digit after it, and a bit above its two bits", kept() == "01100000" and until(lambda: props["chosen"] == 0b00110, 2000), (kept(), props))
+    press(26, 0); advance(500); check("and off again", kept() == "011000010", kept())
+    press(27, 0); advance(500); check("open CarPlay at once is the digit after it, and a bit above its two bits", kept() == "011000000" and until(lambda: props["chosen"] == 0b00110, 2000), (kept(), props))
+    press(28, 1); advance(500); check("the decoder is the digit after that, and a bit above that one", kept() == "011000001" and until(lambda: props["chosen"] == 0b00110 | 1 << 9, 2000), (kept(), props))
+    press(28, 7); advance(500); check("a switch is 0 or 1, whatever it is told", kept() == "011000001", kept())
 
 
 def menu():
@@ -1128,11 +1190,116 @@ def refused():
     Car.connect(); advance(700); press(2, 1); advance(3000); check("not by Show CarPlay either", not Car.says and props["live"] == 0)
 
 
+# ---- the car's own decoder on a 3.0 (PLANE_STORIES): the filters are the stand-in Plane ----
+def end_it(): timers.clear(); threads.append(gui); gui.wake, gui.then = now, lambda: 0; advance(3000)
+
+
+def plane():
+    """the whole way on an IHU 3.0 with the car's decoder"""
+    connected()
+    check("before a stream is known nothing lies under the page", now_is("car", "size", "live", "under") == (2, 2, 0, 0), props)
+    check("what a run that died may have left on the display is looked after, once, at the start", Plane.checked == 1, Plane.checked)
+    check("nothing is said to the unit unasked", not Car.says and not Car.relaxed and not any(a < 0x200000 for a, n in Car.written), (Car.says, Car.relaxed, Car.written))
+    live(); advance(20000)
+    check("the page knows that the picture lies under it", now_is("live", "under") == (2, 1), props)
+    check("the car allowed the phone to take the screen, then is told once that CarPlay is on it; its menu is not asked to switch", Car.relaxed == 1 and Car.says == [3] and not Car.asked_menu, (Car.relaxed, Car.says, Car.asked_menu))
+    check("and still knows what the menu itself said", Car.get(Car.STATUS) == Car.OTHER)
+    check("CarPlay asked for from the beginning is told to the filters", Plane.anew == 1, Plane.anew)
+    check("the filters are joined once, for the picture as it is", Plane.opened == [(748, 856, 0, 748, 748, 856)], Plane.opened)
+    check("the picture has its place before the page says that it is there", [x for x in Plane.places if x] == [(10, 56, 748, 856)], Plane.places)
+    check("the unit's player gets none of the large pictures, and goes on waiting", Car.played == 0 and Car.player == "waits" and Car.lost == 0, (Car.played, Car.player, Car.lost))
+    n = len(Decoder.given)
+    check("every picture reaches the filters, whole and in order, with start codes, also over the end of the ring", n > 550 and Decoder.given == Car.sent[:n] and len(Car.sent) - n < 4, (n, len(Car.sent)))
+    check("30 a second", re.findall(r"in ten seconds: (\d+) pictures given, (\d+) shown", the_log())[-1] in (("299", "299"), ("300", "300"), ("298", "298")) or all(150 < int(a) < 330 and a == b for a, b in re.findall(r"in ten seconds: (\d+) pictures given, (\d+) shown", the_log())[1:]), re.findall(r"\[plane\].*", the_log())[-3:])
+    check("the log says how it goes every ten seconds", len(re.findall(r"\[plane\] in ten seconds: \d+ pictures given, \d+ shown; \d+ wait in the filters' queue, \d+ in the app's", the_log())) >= 2, re.findall(r"\[plane\].*", the_log()))
+    check("OpenGL draws nothing of it, and OpenMAX is not asked for", GPU.draws == 0 and Decoder.comp == 0 and "[video]" not in the_log(), (GPU.draws, Decoder.comp))
+    area = (10, 56, 748, 856)
+    check("touches are taken where the picture is", struct.unpack_from("<4I", Car.mem, Car.INPUT + 0xC) == area == struct.unpack_from("<4I", Car.mem, Car.THREAD + 0xF0))
+    check("a tap", tap())
+    place(3); advance(1500)
+    check("away from full view the picture goes, and the car takes the screen back", Plane.place is None and Car.says == [3, Car.OTHER] and Car.get(Car.SCREEN + 0x1C) == 0 and not Car.stream and Car.get(Car.STATUS) == Car.OTHER, (Plane.place, Car.says))
+    check("the touches' place is as before, and the filters are let go", struct.unpack_from("<4I", Car.mem, Car.INPUT + 0xC) == (10, 424, 748, 480) and Decoder.freed == 1 and now_is("live", "pictureHeight") == (0, 0), props)
+    place(4); check("back in full view it goes on by itself", until(lambda: props["live"] == 2, 5000) and Car.says == [3, Car.OTHER, 3] and len(Plane.opened) == 2)
+    advance(1000); end_it()
+    check("the app ends: the screen and the display are the car's again before the program is gone", Car.says[-1] == Car.OTHER and Plane.ended == 1 and Plane.place is None and Decoder.freed == 2 and "exit 0" in the_log(), (Car.says, Plane.ended, Plane.place, Decoder.freed))
+    Car.unplug(); advance(600); check("the unit's player was let go", Car.player == "none")
+
+
+def covered():
+    """the display goes to something else, the camera for one, and the menu says nothing of it"""
+    connected(); live(); advance(1000)
+    n, freed = len(Car.says), Decoder.freed; Plane.covered = True; advance(25000)
+    check("the menu and the phone are left alone, however long it takes", len(Car.says) == n and len(Plane.opened) == 1 and Decoder.freed == freed and props["live"] == 2 and Car.get(Car.STATUS) == Car.OTHER, (Car.says[n:], Plane.opened, props))
+    Plane.covered = False
+    check("it is over: the filters are let go", until(lambda: Decoder.freed == freed + 1, 3000), Decoder.freed)
+    check("and with new ones CarPlay is back by itself", until(lambda: len(Plane.opened) == 2 and props["live"] == 2, 8000), (props, Car.says[n:]))
+    check("what may have been left on the display is looked after", Plane.tidied > 100)
+
+
+def coveredlong():
+    """the menu says that the camera is over, and the display is not given back yet"""
+    connected(); live(); advance(1000)
+    n = len(Car.says); Car.menu(0); Plane.covered = True; advance(3000); Car.menu(Car.OTHER); advance(6000)
+    check("nothing is asked and nothing is opened, whatever the menu says", len(Car.says) == n and len(Plane.opened) == 1 and props["live"] == 1, (Car.says[n:], props))
+    Plane.covered = False
+    check("the display is given back: CarPlay comes by itself", until(lambda: len(Plane.opened) == 2 and props["live"] == 2, 8000) and Car.says[n:] == [3], (props, Car.says[n:]))
+
+
+def notjoined():
+    """the filters do not join: the processor decodes this connection, and says why"""
+    Plane.joins = False; connected(); live(); advance(1000)
+    check("the filters do not join: the log says why, and that the processor takes over", len(Plane.opened) == 1 and "the car's decoder cannot be had (the test says so)" in the_log() and "the car's decoder does not join" in the_log(), (Plane.opened, re.findall(r".*\[(?:car|plane)\].*", the_log())[-6:]))
+    check("it is not tried again by itself", until(lambda: props["live"] == 2 and len(shown) > 20, 12000) and len(Plane.opened) == 1 and Plane.state == Plane.NONE, (props, len(shown), Plane.opened))
+    check("and the picture is the processor's: every one decoded by the program itself, drawn by OpenGL, nothing under the page", shown[:20] == WANT[:20] and GPU.draws > 20 and props["under"] == 0, (len(shown), props))
+    Car.unplug(); advance(2000); Plane.joins = True; Car.connect(); press(2, 1)
+    check("with the next connection of the iPhone the car's decoder is tried again", until(lambda: len(Plane.opened) == 2 and props["live"] == 2 and props["under"] == 1, 12000), (Plane.opened, props))
+
+
+def nokey():
+    connected(); live(); advance(2000); n = len(Car.says); Plane.wants_key = True; Plane.deaf = True
+    check("the renderer waits for a whole picture: the phone is asked again, as it sends one only at the start", until(lambda: len(Car.says) > n, 3000) and Car.says[n:n + 2] == [Car.OTHER, 3][:len(Car.says) - n], Car.says)
+    Plane.wants_key = Plane.deaf = False; check("and it is back", until(lambda: props["live"] == 2 and len(Plane.opened) == 2, 6000), props)
+
+
+def opening():
+    connected(); Plane.busy_until = now + 5000; press(2, 1); advance(4000)
+    check("a picture of the car's own is up: what comes meanwhile waits", not Plane.opened and props["live"] == 1 and len(Car.says) == 1 and Car.lost == 0, (Plane.opened, props, Car.says, Car.lost))
+    check("then nothing is missing", until(lambda: props["live"] == 2, 6000) and Decoder.given == Car.sent[:len(Decoder.given)] and Car.says == [3], (props, len(Decoder.given), Car.says))
+
+
+def playerless():
+    """the unit's own player has been ended for our picture, and pictures of its own size come"""
+    Plane.alone = True; Car.plays = False; connected(first_size=False); live((10, 56 + 188, 748, 480)); before = Car.lost; advance(9000)
+    check("the ring is emptied before it is full: the phone's stream never waits", Car.lost == before == 0 and Decoder.given == Car.sent[:len(Decoder.given)] and len(Decoder.given) > 280, (before, Car.lost, len(Decoder.given)))
+    check("the small picture's place is the middle of the full one", [x for x in Plane.places if x][:1] == [(10, 56 + 188, 748, 480)] and Plane.opened[0][:2] == (748, 480), (Plane.places[:3], Plane.opened))
+
+
+def planecpu():
+    """the setting says the processor: the car's decoder is not asked for"""
+    connected(); live(); advance(3000)
+    check("the processor decodes it, and the log says that it is what is chosen", "the picture is decoded by the processor: that is what is chosen" in the_log() and shown == WANT[:len(shown)] and len(shown) > 20, (len(shown), re.findall(r".*the picture is decoded.*", the_log())))
+    check("no filters, no place, nothing under the page", not Plane.opened and not Plane.places and props["under"] == 0 and Plane.anew == 0 and GPU.draws > 20, (Plane.opened, Plane.places, props, GPU.draws))
+
+
+def planebroken():
+    """the filters fail while CarPlay runs: it ends, and the page says why"""
+    connected(); live(); advance(2000); Plane.broken = True
+    check("a failure of the filters ends CarPlay, and says that it was theirs", until(lambda: props["live"] == -5, 5000) and "there will be no picture" in the_log() and Plane.place is None, (props, Plane.place))
+    advance(3000); check("and the car has the screen back, with nothing open", Car.says == [3, Car.OTHER] and Plane.state == Plane.NONE, (Car.says, Plane.state))
+
+
+def planedim():
+    """the driver display on, and the car's decoder: no picture for it, said once, and it stays as it is"""
+    connected(); press(26, 2); live(); advance(8000)
+    check("the card has no pixels: the log says so once", the_log().count("the car's decoder is in use: no picture for the driver display") == 1, re.findall(r".*\[dim\].*", the_log()))
+    check("and the driver display is not begun", "[layer]" not in the_log() and "[screen] output" not in the_log(), the_log()[-400:])
+
+
 print("----", STORY)
 globals()[STORY]()
 broken = [hex(a) for a, n in sizes.items() if bytes(uc.mem_read(a + n, 16)) != b"\xA5" * 16]
 check("no write behind a block of memory", not broken, broken)
 errors = [x for x in the_log().splitlines() if ("ERROR" in x or " there is no " in x) and "[layer] the unit's memory cannot be had" not in x]      # the stand-in has no PhysicalMemory.dll: the driver display (chosen) ends there
 if VERBOSE: print(the_log())
-check("no errors in the log but those expected", STORY in ("hurt", "lag", "late", "slow", "race", "race2", "nolist", "broken", "silent", "busy", "nothing", "gone", "stale", "other", "closed", "refused") or not errors, errors)
+check("no errors in the log but those expected", STORY in ("hurt", "lag", "late", "slow", "race", "race2", "nolist", "broken", "silent", "busy", "nothing", "gone", "stale", "other", "closed", "refused", "notjoined", "nokey", "planebroken", "coveredlong", "covered") or not errors, errors)
 sys.exit(1 if fails else 0)

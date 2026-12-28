@@ -1,4 +1,4 @@
-CarPlay+ 1.0.0 | Personal, noncommercial project
+CarPlay+ 1.1.0 | Personal, noncommercial project
 Experimental. Not affiliated with Volvo or Apple.
 
 Copyright (C) 2026 Zephyre195
@@ -13,7 +13,14 @@ The small runtime and CE build tools are by X119 and OpenIHU contributors: see o
 Credit to sls13n for Sensus Qt interface research (MIT).
 OpenIHU also showed that CarPlay can fill a Sensus screen, and what size in millimetres it needs.
 
-On an IHU 3.0 the video is decoded by FFmpeg 7.1.6 (https://ffmpeg.org): GNU Lesser General Public License 2.1 or later, see ffmpeg.txt.
+On an IHU 3.0 the picture can also be made and shown by the unit's own filters and video plane (view/graph30.c, view/graph30.h, view/plane.c,
+tests/graph30_test.c, tests/fake_graph30.c, tests/test_graph30.py, tests/host30). That code is by Salru13 and KxP, for Android Auto+
+(https://github.com/aaayd/SensusAndroidAutoPlus), changed for CarPlay and taken from CarPlay Core by nis057489
+(https://github.com/nis057489/Sensus-CarPlay-Core, GPL 2.0). Android Auto+ is under the GNU General Public License version 3; aaayd, whose project it is, has
+permitted the use of these files in CarPlay Core under version 2. That a stream 748 wide needs a decoder that is told 960 was found by sls13n (OpenIHU, MIT).
+The check that the program has no instruction that the Cortex-A9 of an IHU 3.0 lacks (newer_than_a9 in ihu/toolchain.py) is from CarPlay Core.
+
+On an IHU 3.0 the video is otherwise decoded by FFmpeg 7.1.6 (https://ffmpeg.org): GNU Lesser General Public License 2.1 or later, see ffmpeg.txt.
 Its files are unmodified. What stands between them and CarPlay+ (ihu/h264) is under the same licence, and partly made from FFmpeg's own files:
 each file says from which.
 

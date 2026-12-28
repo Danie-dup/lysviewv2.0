@@ -8,11 +8,12 @@ instead of the car's own 748 × 480, with nothing but the head unit itself. No a
 soon as the iPhone is connected. Nothing else is in it.
 
 It is a fork of kaamo5's Lysview, which is a fork of [Lystic317/lysviewv2.0](https://github.com/Lystic317/lysviewv2.0). Version 1.0.0
-is where CarPlay+ starts: it does CarPlay and the car's state, and nothing else.
+is where CarPlay+ starts: it does CarPlay and the car's state, and nothing else. Version 1.1.0 can use the IHU 3.0's own video decoder.
 
 What is in it:
 
-* **CarPlay in full view**, opening by itself, with the settings that make it smooth on an IHU 3.0.
+* **CarPlay in full view**, opening by itself, with the settings that make it smooth on an IHU 3.0. On an IHU 3.0 the **car's own video
+  decoder** does the picture by default (setting *Decoder*), and the processor is free; the processor's decoder is still there.
 * **A home page** with your car, a CarPlay card and a card for **the car's state**: how far it goes, which door or window is open,
   tyres, fuel. The collapsed tile on the head unit's home screen says the same in one line, and the medium tile shows the range, the
   car's state, CarPlay's state and one button that opens CarPlay.
@@ -25,7 +26,9 @@ What is in it:
 >
 > On an **IHU 3.0** CarPlay in full view has run in one car, for over two hours, with some gaps of about two seconds. That unit has no
 > decoder for apps, so the video is decoded on the processor there. Version 1.0.0 as a whole has not been tried in a car yet. The
-> driver display and the way the ring of pictures is read without gaps have not been tried in a car either.
+> driver display and the way the ring of pictures is read without gaps have not been tried in a car either. **The car's own decoder
+> (1.1.0, the default on an IHU 3.0) has run only in PC tests and, in another form, in a test app of others, not in this form in a car.** If it does not
+> work, choose *The processor* under *Decoder* in the settings. If it will not even join, CarPlay+ says why in its log and does that itself.
 
 > [!IMPORTANT]
 > **This project is not affiliated with Volvo or Apple in any way**, and **no Volvo VBF files or firmware are included or will be
@@ -50,7 +53,7 @@ pip install ziglang pillow
 python build.py usb AA
 ```
 
-This makes one file, `build/usb/CarPlayPlus_v1.0.0.vbf`.
+This makes one file, `build/usb/CarPlayPlus_v1.1.0.vbf`.
 
 `AA` are the version letters: two capital letters. The car skips a file whose letters it already has, so **use higher ones for
 every new file** (`AB`, `AC`, ... `BA`). Other community apps installed from USB can use the same part number (31667039), so also
@@ -65,7 +68,7 @@ go higher than the letters you used for those.
 
 If the car says *"a newer version is installed"*, build the file again with higher letters.
 
-CarPlay+ has the same package ID (`0x4F4900B9`) as Lysview 0.1.0 and a higher version number (2, shown as 1.0.0), so it replaces an
+CarPlay+ has the same package ID (`0x4F4900B9`) as Lysview 0.1.0 and a higher version number (3, shown as 1.1.0), so it replaces an
 installed Lysview in place. The program inside is still called `Lysview.exe`, because the manifest names it, and the folder of the
 USB stick that holds `car.png` and gets the logs is still called `lysview`.
 
@@ -95,6 +98,7 @@ To have it in the package from the start, put it in `private/car.png` before you
 | CarPlay first | off | Decodes before other programs get their turn. Has no effect with *Three pictures at once* (IHU 3.0) |
 | Three pictures at once | off | Decodes on a third core too, for heavy maps. Needs *Two pictures at once*. Turn it off if the sound breaks (IHU 3.0). **Has had no effect in a car yet:** the one it was tried in did not say how many cores it has, and then two are used |
 | Open CarPlay at once | on | In full view with an iPhone connected, CarPlay starts as if the CarPlay card was tapped, also when the iPhone is connected while full view is open. It does not start again by itself after you stopped it or it ended or failed, until the iPhone is connected anew or full view is entered anew |
+| Decoder | The car's | **IHU 3.0 only, not tried in a car yet.** *The car's*: the unit's own decoder and video plane do the picture, under the page, and the processor is left alone; *The processor*: FFmpeg on the processor, as in 1.0.0. The driver display's map needs the processor: with *The car's* it shows nothing (the log says so). A "sharper" picture is larger than the car's decoder is given, so the processor does it. From the next CarPlay on |
 | Driver display | off | **Experimental, not tried in a car yet.** *Probe* only reads and logs (chip, clock, outputs, layers, what the unit's DTD1: driver says), once when CarPlay's picture is there and every 30 s, and writes nothing. *On* copies the top left of CarPlay's picture, where Apple Maps and Google Maps show the next turn (a guess, 374 x 300 of 748 x 856, `view/display_logic.c`), into the layer of the driver display, and puts back what was there when it is turned off, when CarPlay ends and when CarPlay+ ends. On an IHU 3.0 (R-Car H1) only a layer that passes every check is written: not the 768 x 1024 middle screen, inside the picture memory that DTD1: reports, a sane size and row. Nothing is done on a chip that is not known. On an IHU 3.2 it is Zephyre195's way of drawing |
 
 The first two count from the next time the iPhone is connected.
@@ -109,7 +113,7 @@ Good to know:
 * If the head unit goes down within a minute of the start, the next start leaves the size alone. A tap on the CarPlay card sets it again.
 * The reversing camera, calls and messages of the car come first. CarPlay comes back after them.
 * CarPlay+ keeps the logs of its last runs in its own folder on the head unit. It copies them to a USB stick only if that has a folder
-  called `lysview`, and sends them nowhere. The first line of a log says `CarPlay+ 1.0.0`.
+  called `lysview`, and sends them nowhere. The first line of a log says `CarPlay+ 1.1.0`.
 * You are responsible for driving safely and for the law where you drive.
 
 ## How it works
@@ -118,6 +122,15 @@ The car's own program `DiPO.exe` talks to the iPhone, and still does. CarPlay+ (
 picture size into that program's memory, tells it that CarPlay is on the screen, reads the H.264 stream along with the car's own
 player, and shows it through a decoder of its own. On an IHU 3.0 that is FFmpeg's, on the processor ([ihu/h264](ihu/h264)). Before it
 writes anything, it compares the running program with the two it was made for by a checksum.
+
+**The car's own decoder (IHU 3.0).** Whole pictures with start codes go to [view/graph30.c](view/graph30.c) instead: it ends the unit's own CarPlay player,
+joins the unit's `DecoderFilterH264` to its `DTDVideoRenderer` through a gate of its own, and has the renderer draw on the unit's video plane, which lies
+*under* the window. The page is then see-through where the picture is (`under` in [qml/main.qml](qml/main.qml)) and OpenGL draws nothing
+([view/screen.c](view/screen.c)). [view/plane.c](view/plane.c) joins the filters on a thread of its own, as that can take seconds. When the reversing camera
+takes the display, the picture steps aside, the filters are let go, and CarPlay is asked for anew once the display is given back. If the filters do not join,
+the processor decodes that connection and the log says why. A program that ends with the picture up leaves the display in the picture's mode and a marker
+file (`\Temp\CarPlayPlus-decoder.open`); the next start puts the display back. How it works in detail, and what is not known, is in
+[CarPlay Core's notes](https://github.com/nis057489/Sensus-CarPlay-Core/blob/main/docs/how-it-works.md) ("An IHU 3.0").
 
 ## Tests
 
@@ -129,6 +142,7 @@ pip install PySide6 "unicorn>=2"
 
 ```sh
 python build.py
+python build.py --fake30
 python tests/test_page.py
 python tests/test_unit.py
 python tests/test_display.py
@@ -136,7 +150,8 @@ python tests/test_queue.py
 python tests/test_tile.py
 ```
 
-`test_display.py`, `test_queue.py` and `test_tile.py` need only a C compiler. For the decoder of the IHU 3.0 there are two more:
+`build.py --fake30` makes the program with a stand-in for the unit's filters, which the stories of the car's own decoder in `test_unit.py` use.
+`test_display.py`, `test_queue.py` and `test_tile.py` need only a C compiler. For the decoder of the IHU 3.0 there are three more:
 
 ```sh
 python tests/test_h264.py
@@ -146,8 +161,13 @@ python tests/test_h264.py
 python tests/test_arm.py
 ```
 
+```sh
+python tests/test_graph30.py
+```
+
 The first runs it with real threads. The second needs Docker: it runs the decoder as it is in the app on an emulated Cortex-A9, checks that
-every picture is right, and estimates how much work one is. It cannot measure time, so use it to compare two builds.
+every picture is right, and estimates how much work one is. It cannot measure time, so use it to compare two builds. The third builds `view/graph30.c`
+for the PC (and as Thumb code, in Docker or with qemu-arm) and runs it against stand-ins for the unit's filters, COM and display library.
 
 ## Licence
 
@@ -166,6 +186,9 @@ every picture is right, and estimates how much work one is. It cannot measure ti
 * **Lystic317** ([lysviewv2.0](https://github.com/Lystic317/lysviewv2.0))
 * **Zephyre195**, whose Lysview 2.0 gave the dashboard, the car's state and the driver display
 * **aaayd** ([SPAppstore](https://github.com/aaayd/SPAppstore), SensusAuto and SensusMirror)
+* **Salru13** and **KxP**, whose code for the unit's filters and video plane (Android Auto+, [aaayd](https://github.com/aaayd/SensusAndroidAutoPlus)) is in `view/graph30.c`,
+  and **nis057489**, whose [CarPlay Core](https://github.com/nis057489/Sensus-CarPlay-Core) it was taken from
+* **sls13n**, who found that a stream 748 wide needs a decoder that is told 960
 * [OpenIHU](https://github.com/x119/OpenIHU)
 * [FFmpeg](https://ffmpeg.org)
 * **Saki** ([sensus-capture](https://github.com/sls13n/sensus-capture))

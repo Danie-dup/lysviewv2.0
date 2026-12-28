@@ -4,6 +4,8 @@
   python build.py            build/pkg: the app folder as it sits on the unit
   python build.py usb <XX>   the same, then build/usb: the VBF for a USB stick. XX: two capital letters,
                              higher than any that were installed before
+  python build.py --fake30   build/fake30/pkg, for the stories of the car's own decoder in tests/test_unit.py: a stand-in
+                             (tests/fake_graph30.c) takes the place of view/graph30.c, the unit's filters
 
 Needs `pip install ziglang pillow`."""
 import glob
@@ -62,7 +64,7 @@ def compile_all(cc, flags, sources, objdir):
     return [obj for obj, _, _ in done]
 
 
-def program():
+def program(fake30=False):
     """the program (CONF["ViewProcess"]): the window, CarPlay, the car and the driver display"""
     tc = toolchain.Ihu(SDK, OUT)
     view = os.path.join(HERE, "view")
@@ -75,7 +77,9 @@ def program():
     objdir = os.path.join(OUT, "view")
     shutil.rmtree(objdir, ignore_errors=True)
     os.makedirs(objdir)
-    c = compile_all(tc.cc, flags, sorted(glob.glob(view + "/*.c")), objdir)
+    sources = sorted(glob.glob(view + "/*.c"))
+    if fake30: sources = [f for f in sources if not f.endswith("graph30.c")] + [os.path.join(HERE, "tests", "fake_graph30.c")]
+    c = compile_all(tc.cc, flags + ["-I" + view], sources, objdir)
     cxx = compile_all(tc.cxx, flags + tc.cxxflags, sorted(glob.glob(view + "/*.cpp")), objdir)
     return tc.link(CONF["ViewProcess"], c + cxx + ff, ["coredll", "qt"])
 
@@ -187,8 +191,8 @@ def icon(side, share):
     return canvas
 
 
-def package():
-    exe = program()
+def package(fake30=False):
+    exe = program(fake30)
     shutil.rmtree(PKG, ignore_errors=True)
     shutil.copytree(os.path.join(HERE, "qml"), os.path.join(PKG, "qml"))
     for name, side, share in (("app_pane", 84, 0.68), ("icon", 84, 0.68), ("mini", 80, 0.8), ("tile_icon", 176, 0.8)):
@@ -214,6 +218,11 @@ def usb(letters):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--fake30"]:
+        OUT = os.path.join(HERE, "build", "fake30")
+        PKG = os.path.join(OUT, "pkg")
+        package(True)
+        sys.exit(0)
     if len(sys.argv) not in (1, 3) or sys.argv[1:2] not in ([], ["usb"]) or (sys.argv[1:] and not re.fullmatch("[A-Z]{2}", sys.argv[2])):
         sys.exit(__doc__)
     package()
