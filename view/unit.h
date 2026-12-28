@@ -33,12 +33,13 @@ extern void *(*copy_fast)(void *, const void *, size_t);    /* the unit's own me
 void touch_stack(int pages);                           /* before a function with large frames runs on a thread */
 
 /* ---- settings.c: what the page lets one choose, kept in data\\settings ---- */
-enum { SET_SHARP, SET_RATE, SET_CORES, SET_DRAWING, SET_FIRST, SET_THIRD, SET_DIM, SET_AUTO, SETTINGS };
+enum { SET_SHARP, SET_RATE, SET_CORES, SET_DRAWING, SET_FIRST, SET_THIRD, SET_DIM, SET_AUTO, SET_DECODER, SETTINGS };
 enum { DIM_OFF, DIM_PROBE, DIM_ON };                   /* the values of SET_DIM, the only one that is not 0 or 1 */
 /* SHARP 1: the iPhone draws 1.5 times as fine; RATE 1: 60 pictures a second are asked for, not 30; CORES 1: two pictures are decoded at a time;
  * DRAWING 1: the quickest way to hand a picture to OpenGL is looked for, 0: the plain one; FIRST 1: the picture goes before other programs;
  * THIRD 1: with CORES, three pictures are decoded at a time; DIM: the driver display, DIM_OFF, DIM_PROBE (only looks and logs) or DIM_ON (shows the next turn);
- * AUTO 1: CarPlay opens by itself in full view, as soon as an iPhone is connected (qml/main.qml does it; on by default).
+ * AUTO 1: CarPlay opens by itself in full view, as soon as an iPhone is connected (qml/main.qml does it; on by default);
+ * DECODER 0: the car's own decoder, which is used on an IHU 3.0 only (plane.c, graph30.c); 1: the processor's (video.c), as before. From the next CarPlay on.
  * A new one goes to the end: what is kept is in this order */
 extern volatile int setting[SETTINGS];
 void settings_load(void);
@@ -46,10 +47,11 @@ void settings_set(int which, int to);
 /* ---- carplay.c ---- */
 enum { FULL_X = 10, FULL_Y = 56, FULL_W = 748, FULL_H = 856 };       /* the place an app gets in full view */
 enum { LINK_OTHER = -2, LINK_CLOSED, LINK_NONE, LINK_READY, LINK_PHONE };
-enum { LIVE_NO_DECODER = -4, LIVE_NO_PICTURE, LIVE_NO_ANSWER, LIVE_NO_RING, LIVE_NO, LIVE_ASKED, LIVE_YES };
+enum { LIVE_NO_PLANE = -5, LIVE_NO_DECODER = -4, LIVE_NO_PICTURE, LIVE_NO_ANSWER, LIVE_NO_RING, LIVE_NO, LIVE_ASKED, LIVE_YES };
 extern volatile int carplay_link;                      /* the unit's CarPlay program: not the one we know, cannot be reached, not found yet, there, there with an iPhone */
 extern volatile int carplay_size;                      /* 0: the unit's own; 1: ours from the next connection on; 2: ours; 3: the unit's own from the next connection on */
 extern volatile int carplay_live;                      /* below 0: why it ended */
+extern volatile int carplay_plane;                     /* 1: this picture is the car's own decoder's, on the unit's video plane under the window: nothing is drawn for it */
 extern volatile int carplay_x, carplay_y, carplay_w, carplay_h;      /* where the picture is. carplay_w 0: there is none */
 void carplay_start(void);
 void carplay_resize(void);                             /* the full size, for the next iPhone that connects; carplay_start does it too */
@@ -76,6 +78,17 @@ int video_dims(int *w, int *h);
 /* A piece of the newest picture, copied: w x h of brightness, then w/2 x h/2 of U, then of V, with no gaps. x, y, w, h even. 0: there is no such picture.
  * number: how many pictures had been decoded then */
 int video_crop(int x, int y, int w, int h, u8 *out, u32 room, unsigned *number);
+
+/* ---- plane.c: the car's own decoder of an IHU 3.0, see graph30.h for the filters ---- */
+enum { PLANE_OK, PLANE_NO_OPEN, PLANE_BROKEN };        /* the filters did not join, so the processor can still do it; they have failed or hang, and no picture will come */
+void plane_start(int w, int h, int x, int cw);         /* a new stream of w x h, of which cw columns from x are shown */
+void plane_push(const u8 *p, u32 n);                   /* a picture with start codes, copied */
+void plane_stop(void);                                 /* the stream is over: the filters are let go, on a thread of their own */
+void plane_closed(void);                               /* the app ends: waits until they are let go */
+void plane_round(int looked);                          /* now and then, from one thread that is not Qt's: counts the pictures into video_pictures */
+int plane_joining(void);
+int plane_failure(const char **why);                   /* PLANE_... */
+void plane_report(u32 here);                           /* every ten seconds: into the log */
 
 /* ---- screen.c ---- */
 void screen_swapped(void);                             /* after each time the window was drawn */
