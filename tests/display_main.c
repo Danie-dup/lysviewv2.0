@@ -1,5 +1,7 @@
 /* display_main.c - view/display_logic.c on this PC: test_display.py compiles and runs it. Each check prints "ok" or "FAILED" and a line of why. */
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include "display_logic.h"
 
 static int failed;
@@ -154,9 +156,51 @@ static void render(void)
   CHECK("a place that is outside the layer draws nothing", out[6 * W + 6] == 0xFF000000u && out[7 * W + 7] == 0xFF000000u);
 }
 
+/* the car's decoder's picture: NV12 in rows of 2048, the phone's picture from a column, the card cut out of it and made into planar colours */
+static u8 y_of(int j, int i) { return (u8)(j * 7 + i * 3); }
+static u8 u_of(int j, int k) { return (u8)(j * 5 + k + 1); }
+static u8 v_of(int j, int k) { return (u8)(j * 11 + k * 2 + 3); }
+static void nv12(void)
+{
+  enum { PITCH = 2048, ROWS = 864 };
+  u8 *pic = malloc((size_t)PITCH * ROWS * 3 / 2), *out = malloc(8 * 6 * 3 / 2 + 16), *big = malloc((size_t)748 * 588 * 3 / 2 + 16);
+  u8 *uv = pic + (size_t)PITCH * ROWS;
+  for (int j = 0; j < ROWS; j++) for (int i = 0; i < PITCH; i++) pic[j * PITCH + i] = y_of(j, i);
+  for (int j = 0; j < ROWS / 2; j++) for (int k = 0; k < PITCH / 2; k++) { uv[j * PITCH + 2 * k] = u_of(j, k); uv[j * PITCH + 2 * k + 1] = v_of(j, k); }
+  dim_rect c = { 2, 4, 8, 6 };
+  int right = 1;
+  memset(out, 0xEE, 8 * 6 * 3 / 2 + 16);
+  CHECK("NV12: a crop of 8 x 6 at 2,4 of a picture that starts at column 6 is done", card_nv12(out, pic, uv, PITCH, 6, &c, memcpy));
+  for (int j = 0; j < 6; j++) for (int i = 0; i < 8; i++) right &= out[j * 8 + i] == y_of(4 + j, 6 + 2 + i);
+  CHECK("NV12: the brightness is the rows 4 to 9, the columns 8 to 15 of the buffer", right);
+  right = 1;
+  for (int j = 0; j < 3; j++) for (int k = 0; k < 4; k++) right &= out[48 + j * 4 + k] == u_of(2 + j, (6 + 2) / 2 + k) && out[48 + 12 + j * 4 + k] == v_of(2 + j, (6 + 2) / 2 + k);
+  CHECK("NV12: U then V, each 4 x 3, from the pairs in rows 2 to 4 of the colours, as many columns in", right);
+  CHECK("NV12: nothing is written beyond w x h x 3 / 2", out[72] == 0xEE && out[87] == 0xEE);
+  dim_rect odd = { 1, 4, 8, 6 }, wide = { 2, 4, 8, 6 };
+  memset(out, 0xEE, 8 * 6 * 3 / 2);
+  CHECK("NV12: an odd crop is refused, and nothing is written", !card_nv12(out, pic, uv, PITCH, 6, &odd, memcpy) && out[0] == 0xEE);
+  CHECK("NV12: an odd first column is refused", !card_nv12(out, pic, uv, PITCH, 5, &wide, memcpy) && out[0] == 0xEE);
+  CHECK("NV12: a crop that goes beyond the row is refused, one that ends in the last column is not", !card_nv12(out, pic, uv, PITCH, PITCH - 9, &wide, memcpy) && card_nv12(out, pic, uv, PITCH, PITCH - 10, &wide, memcpy));
+  CHECK("NV12: a crop wider than one row of colours can be is refused", !card_nv12(big, pic, uv, 4096, 0, &(dim_rect){ 0, 0, 2050, 2 }, memcpy));
+  dim_rect card = card_crop(748, 856);
+  CHECK("NV12: the card of the phone's picture is 748 x 588 at 0,40", card_nv12(big, pic, uv, PITCH, 0, &card, memcpy));
+  CHECK("NV12: its first and last dot of brightness, and its last colours", big[0] == y_of(40, 0) && big[748 * 588 - 1] == y_of(40 + 587, 747) && big[748 * 588 + 374 * 294 - 1] == u_of(20 + 293, 373) && big[748 * 588 + 374 * 294 * 2 - 1] == v_of(20 + 293, 373));
+  free(pic); free(out); free(big);
+}
+
+/* the picture's address of the car's decoder: only a 16-aligned one that has all of what is read in RAM is taken (display.c asks in_window with the RAM's bounds) */
+static void nv12_place(void)
+{
+  const u32 lo = 0x40000000u, hi = 0xC0000000u, bytes = 2048u * 896 * 3 / 2;
+  CHECK("an address in RAM, 16-aligned, with all the rows in RAM, is taken", in_window(0x90000000u, bytes, lo, hi) && in_window(hi - bytes, bytes, lo, hi));
+  CHECK("one that is a virtual address of the program (below RAM), or registers, is not", !in_window(0x30000000u, bytes, lo, hi) && !in_window(0xFF000000u, bytes, lo, hi) && !in_window(0, bytes, lo, hi));
+  CHECK("one with its last row beyond RAM is not, nor one that is not 16-aligned", !in_window(hi - bytes + 16, bytes, lo, hi) && !in_window(0x90000008u, bytes, lo, hi));
+}
+
 int main(void)
 {
-  colours(); chips(); layers(); card(); render();
+  colours(); chips(); layers(); card(); render(); nv12(); nv12_place();
   printf("%s\n", failed ? "FAILED" : "all ok");
   return failed;
 }

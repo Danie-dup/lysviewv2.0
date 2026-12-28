@@ -8,7 +8,7 @@ instead of the car's own 748 × 480, with nothing but the head unit itself. No a
 soon as the iPhone is connected. Nothing else is in it.
 
 It is a fork of kaamo5's Lysview, which is a fork of [Lystic317/lysviewv2.0](https://github.com/Lystic317/lysviewv2.0). Version 1.0.0
-is where CarPlay+ starts: it does CarPlay and the car's state, and nothing else. Version 1.1.0 can use the IHU 3.0's own video decoder.
+is where CarPlay+ starts: it does CarPlay and the car's state, and nothing else. Version 1.1.0 can use the IHU 3.0's own video decoder; 1.2.0 also lets the driver display's map read its picture.
 
 What is in it:
 
@@ -53,7 +53,7 @@ pip install ziglang pillow
 python build.py usb AA
 ```
 
-This makes one file, `build/usb/CarPlayPlus_v1.1.0.vbf`.
+This makes one file, `build/usb/CarPlayPlus_v1.2.0.vbf`.
 
 `AA` are the version letters: two capital letters. The car skips a file whose letters it already has, so **use higher ones for
 every new file** (`AB`, `AC`, ... `BA`). Other community apps installed from USB can use the same part number (31667039), so also
@@ -68,7 +68,7 @@ go higher than the letters you used for those.
 
 If the car says *"a newer version is installed"*, build the file again with higher letters.
 
-CarPlay+ has the same package ID (`0x4F4900B9`) as Lysview 0.1.0 and a higher version number (3, shown as 1.1.0), so it replaces an
+CarPlay+ has the same package ID (`0x4F4900B9`) as Lysview 0.1.0 and a higher version number (4, shown as 1.2.0), so it replaces an
 installed Lysview in place. The program inside is still called `Lysview.exe`, because the manifest names it, and the folder of the
 USB stick that holds `car.png` and gets the logs is still called `lysview`.
 
@@ -98,8 +98,8 @@ To have it in the package from the start, put it in `private/car.png` before you
 | CarPlay first | off | Decodes before other programs get their turn. Has no effect with *Three pictures at once* (IHU 3.0) |
 | Three pictures at once | off | Decodes on a third core too, for heavy maps. Needs *Two pictures at once*. Turn it off if the sound breaks (IHU 3.0). **Has had no effect in a car yet:** the one it was tried in did not say how many cores it has, and then two are used |
 | Open CarPlay at once | on | In full view with an iPhone connected, CarPlay starts as if the CarPlay card was tapped, also when the iPhone is connected while full view is open. It does not start again by itself after you stopped it or it ended or failed, until the iPhone is connected anew or full view is entered anew |
-| Decoder | The car's | **IHU 3.0 only, not tried in a car yet.** *The car's*: the unit's own decoder and video plane do the picture, under the page, and the processor is left alone; *The processor*: FFmpeg on the processor, as in 1.0.0. The driver display's map needs the processor: with *The car's* it shows nothing (the log says so). A "sharper" picture is larger than the car's decoder is given, so the processor does it. From the next CarPlay on |
-| Driver display | off | **Experimental, not tried in a car yet.** *Probe* only reads and logs (chip, clock, outputs, layers, what the unit's DTD1: driver says), once when CarPlay's picture is there and every 30 s, and writes nothing. *On* copies the top left of CarPlay's picture, where Apple Maps and Google Maps show the next turn (a guess, 374 x 300 of 748 x 856, `view/display_logic.c`), into the layer of the driver display, and puts back what was there when it is turned off, when CarPlay ends and when CarPlay+ ends. On an IHU 3.0 (R-Car H1) only a layer that passes every check is written: not the 768 x 1024 middle screen, inside the picture memory that DTD1: reports, a sane size and row. Nothing is done on a chip that is not known. On an IHU 3.2 it is Zephyre195's way of drawing |
+| Decoder | The car's | **IHU 3.0 only, not tried in a car yet.** *The car's*: the unit's own decoder and video plane do the picture, under the page, and the processor is left alone; *The processor*: FFmpeg on the processor, as in 1.0.0. The driver display's map works with either: with *The car's* it reads the decoder's picture from its memory, for reading only (1.2.0, **not tried in a car yet**: the first car's log says whether the address and the place of the colours are right). A "sharper" picture is larger than the car's decoder is given, so the processor does it. From the next CarPlay on |
+| Driver display | off | **Experimental, not tried in a car yet.** *Probe* only reads and logs (chip, clock, outputs, layers, what the unit's DTD1: driver says), once when CarPlay's picture is there and every 30 s, and writes nothing. *Probe* also logs, with the car's decoder, where its picture lies and what is in it. *On* copies the top left of CarPlay's picture, where Apple Maps and Google Maps show the next turn (a guess, 374 x 300 of 748 x 856, `view/display_logic.c`), into the layer of the driver display, and puts back what was there when it is turned off, when CarPlay ends and when CarPlay+ ends. On an IHU 3.0 (R-Car H1) only a layer that passes every check is written: not the 768 x 1024 middle screen, inside the picture memory that DTD1: reports, a sane size and row. Nothing is done on a chip that is not known. On an IHU 3.2 it is Zephyre195's way of drawing |
 
 The first two count from the next time the iPhone is connected.
 
@@ -113,7 +113,7 @@ Good to know:
 * If the head unit goes down within a minute of the start, the next start leaves the size alone. A tap on the CarPlay card sets it again.
 * The reversing camera, calls and messages of the car come first. CarPlay comes back after them.
 * CarPlay+ keeps the logs of its last runs in its own folder on the head unit. It copies them to a USB stick only if that has a folder
-  called `lysview`, and sends them nowhere. The first line of a log says `CarPlay+ 1.1.0`.
+  called `lysview`, and sends them nowhere. The first line of a log says `CarPlay+ 1.2.0`.
 * You are responsible for driving safely and for the law where you drive.
 
 ## How it works

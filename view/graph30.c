@@ -72,6 +72,9 @@ enum { NV2X_CODE = 0x3158324E };                       /* 'N2X1' */
 enum { DECODER_STRIDE = 2048 };                        /* the decoder's NV12 output is an address of rows of this pitch (seen in a car; see the file header) */
 
 /* ---- state ---- */
+/* The last picture's address, as the decoder gave it (before `from` is added), and how many were published: for the driver display, which reads the picture where it
+ * lies (graph30_picture). Plain stores on the decoder's path, nothing else. */
+static volatile u32 pub_address, pub_number;
 static volatile int state, quit;
 /* What is on the display, for us. One variable; it changes only in display_to(), with pm held:
  *   OFF      nothing of ours, and the mode is the display's own
@@ -123,6 +126,17 @@ int graph30_state(void)
 }
 const char *graph30_error(void) { return graph30_state() == G30_HUNG ? "one of the unit's filters does not answer" : why; }
 unsigned graph30_shown(void) { return I.drawn; }
+int graph30_picture(g30_picture *o)
+{
+  for (int tries = 0; tries < 3; tries++) {            /* the decoder's thread writes the address and then the count: the same count before and after is a whole pair */
+    unsigned n = pub_number;
+    FENCE();
+    o->address = pub_address; o->w = P.w; o->h = P.h; o->from = P.from; o->coded_w = (int)I.sw; o->coded_h = (int)I.sh;
+    FENCE();
+    if (n == pub_number) { o->number = n; return n != 0; }
+  }
+  return 0;
+}
 int graph30_idle(void) { return filters == RUNNING && !gate && !busy; }
 int graph30_rows(void) { return rows; }
 static int ready(void)
@@ -605,6 +619,8 @@ static hr give_on(void *sample)
   if (!gate) return 0;
   if (moved && (I.bytes != 4 || M(sample, 3, u8 **)(sample, &d) < 0 || !d || ((u32)d & 3))) { fail("the decoder's picture is not an address", 0); return 0; }
   if (skipped()) return 0;
+  if (!moved && I.bytes == 4 && M(sample, 3, u8 **)(sample, &d) < 0) d = 0;      /* not moved: the address is only looked at now */
+  if (d && !((u32)d & 3) && I.bytes == 4) { pub_address = *(u32 *)d; ADD(pub_number, 1); }      /* the address first, then the count: ADD is a full fence */
   if (moved) *(u32 *)d += (u32)P.from;
   hr r = M(mid.to_mem, 6, void *)(mid.to_mem, sample);
   if (moved) *(u32 *)d -= (u32)P.from;
@@ -996,6 +1012,7 @@ int graph30_open(int w, int h, int from, int wide, int pw, int ph)
   P.told = w == ODD_WIDTH && !tell_true ? TOLD_WIDTH : w;
   shape(wide);
   memset(&I, 0, sizeof I);
+  pub_number = 0;
   tables();
   gate = quit = 0; filters = JOINED; busy = 0; waits = NOBODY; key_since = key_asked = key_asks = 0;
   if (!take(qm, 100)) { fail("the queue is held", 0); ReleaseMutex(cm); return 0; }

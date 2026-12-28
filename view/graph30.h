@@ -25,6 +25,12 @@ int graph30_idle(void);                                /* 1: the filters have ru
 /* Where on the screen the picture may be; w 0: nowhere, and the graph's own thread takes it away at once. Any thread.
  * It comes up by itself when a whole picture is there, and steps aside for anything else that takes the display. */
 void graph30_place(int x, int y, int w, int h);
+/* The newest picture of the decoder, for the driver display: where it lies (the address that the decoder gives, rows of 2048 bytes, NV12 as far as is known), how many
+ * were published, the picture's size and its first column in a row, and the stream's own size (SPS). Read-only for the caller; the decoder is not slowed. Any thread.
+ * 1: there is one. The memory is the decoder's: it may be written to while it is read. */
+typedef struct { unsigned address, number; int w, h, from, coded_w, coded_h; } g30_picture;
+int graph30_picture(g30_picture *out);
+
 void graph30_tidy(void);                               /* now and then: hides what had to be left up while the camera had the display. Not Qt's thread */
 void graph30_anew(void);                               /* CarPlay is asked for from the beginning: the mode that the display has now is the car's own */
 int graph30_covered(void);                             /* 1: something else has taken the display from the picture, the camera for one. Until graph30_tidy sees it given back */

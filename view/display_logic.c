@@ -114,6 +114,19 @@ dim_rect card_fit(int w, int h, int plane_w, int plane_h, int top_div)
   return r;
 }
 
+int card_nv12(u8 *out, const u8 *y, const u8 *uv, int pitch, int col, const dim_rect *c, void *(*copy)(void *, const void *, size_t))
+{
+  static u8 pairs[2048];                               /* one row of colours; one thread draws */
+  if (!out || !y || !uv || !copy || col < 0 || c->x < 0 || c->y < 0 || c->w < 2 || c->h < 2 || ((c->x | c->y | c->w | c->h | col) & 1) || c->w > (int)sizeof pairs || pitch < 2 || col + c->x + c->w > pitch) return 0;
+  u8 *u = out + c->w * c->h, *v = u + c->w / 2 * (c->h / 2);
+  for (int j = 0; j < c->h; j++) copy(out + j * c->w, y + (size_t)(c->y + j) * (size_t)pitch + (size_t)(col + c->x), (size_t)c->w);
+  for (int j = 0; j < c->h / 2; j++) {
+    copy(pairs, uv + (size_t)(c->y / 2 + j) * (size_t)pitch + (size_t)(col + c->x), (size_t)c->w);      /* two bytes for each two dots across: U then V */
+    for (int i = 0; i < c->w / 2; i++) { u[j * (c->w / 2) + i] = pairs[2 * i]; v[j * (c->w / 2) + i] = pairs[2 * i + 1]; }
+  }
+  return 1;
+}
+
 static int byte_of(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
 
 void yuv_rgb(int y, int u, int v, int *r, int *g, int *b)      /* BT.601, 16 to 235 */

@@ -238,6 +238,7 @@ def on_call(_uc, at, _size, _):
     elif n == "LocalAlloc": r = alloc(arg(1))
     elif n == "LocalFree": spare.setdefault(sizes.pop(arg(0)), []).append(arg(0))
     elif n == "memcpy":
+        if 0x90000000 <= arg(0) < 0x90C00000: Phys.wrote.append(arg(0))      # the decoder's buffers are only read
         uc.mem_write(arg(0), bytes(uc.mem_read(arg(1), arg(2))))
         return
     elif n == "Sleep": return pause("Sleep", now + max(1, arg(0)))
@@ -272,9 +273,9 @@ def on_call(_uc, at, _size, _):
     # files
     elif n == "CreateFileW":
         name, w, how = wstr(arg(0)), arg(1) & 0x40000000, arg(4)
-        p = changes(name) if w else real(name)
+        p = "" if name == "DTD1:" else changes(name) if w else real(name)
         try:
-            r = handle(open(p, "rb" if not w else "r+b" if how == 3 or how == 4 and os.path.exists(p) else "w+b"))
+            r = handle("dtd") if name == "DTD1:" and STORY == "planedim" else handle(open(p, "rb" if not w else "r+b" if how == 3 or how == 4 and os.path.exists(p) else "w+b"))      # DTD1: the unit's display driver
         except OSError: r, last_error = 0xFFFFFFFF, 2
     elif n == "ReadFile": d = files[arg(0)].read(arg(2)); uc.mem_write(arg(1), d); w32(arg(3), len(d)); r = 1
     elif n == "WriteFile": files[arg(0)].write(bytes(uc.mem_read(arg(1), arg(2)))); w32(arg(3), arg(2)); r = 1
@@ -314,6 +315,11 @@ def on_call(_uc, at, _size, _):
     elif n in ("CeSetThreadPriority", "AddVectoredExceptionHandler"): r = 1
     elif n == "LoadLibraryW": r = 0 if (REAL or PLANE) and wstr(arg(0)) == "libomxr_core.dll" else handle(wstr(arg(0)))
     elif n == "GetProcAddressW": r = stub(wstr(arg(1)))
+    elif n == "LoadKernelLibrary": r = handle("PhysicalMemory.dll") if STORY == "planedim" else 0
+    elif n == "KernelLibIoControl": r = Phys.control()
+    elif n == "DeviceIoControl" and files.get(arg(0)) == "dtd":      # the unit's display driver, DTD1:, says where its picture memory is
+        assert arg(1) == 0x80000058, "DTD1: is only asked for its window"
+        w32(arg(4), 0x7B100000, 0x7F300000 - 0x7B100000); w32(arg(6), 8); r = 1
     elif n == "CeGetTotalProcessors": r = 4
     elif n == "CeGetIdleTimeEx": assert 1 <= arg(0) <= 4; w32(arg(1), int(now) * arg(0) // 5); r = 1
     elif n == "GetCurrentProcessorNumber":            # asked once for each picture that the program has decoded itself
@@ -705,7 +711,11 @@ class Plane:
     def check(*_): Plane.checked += 1; return 0
     def end(*_): Plane.ended += 1; Plane.size_then = picture_size(), told(); assert Plane.state == Plane.NONE, "the decoder is still open"; return 1
     def state_now(*_): return Plane.FAILED if Plane.broken else Plane.state
-    CALLS = [open, give, close, state_now, lambda *_: Plane.shown, lambda *_: Plane.alone, lambda *_: len(Plane.early) or Plane.waiting, lambda *_: 120 - len(Plane.early), lambda *_: Plane.wants_key or Plane.gone and not Plane.covered, put, tidy, lambda *_: Plane.covered, check, end, expect, fresh]
+    BUFFERS, where = [0x90000000 + 0x400000 * i for i in range(3)], None                # the decoder turns three buffers; where: the story says that it is elsewhere
+    def picture(which, *_):                                                            # graph30_picture, field by field: address, number, w, h, from, the stream's own w and h
+        p = Plane
+        return p.where or p.BUFFERS[p.shown % 3] if which == 0 else p.shown if which == 1 else (0, 0, 748, 856, 0, 752, 864)[which]
+    CALLS = [open, give, close, state_now, lambda *_: Plane.shown, lambda *_: Plane.alone, lambda *_: len(Plane.early) or Plane.waiting, lambda *_: 120 - len(Plane.early), lambda *_: Plane.wants_key or Plane.gone and not Plane.covered, put, tidy, lambda *_: Plane.covered, check, end, expect, fresh, picture]
 
     def called(_uc, _kind, _at, _size, what, _): w32(Plane.BOX, int(Plane.CALLS[what - 1](*struct.unpack("<6i", uc.mem_read(Plane.BOX + 4, 24)))))
 
@@ -713,6 +723,42 @@ class Plane:
 if PLANE:
     uc.mem_map(Plane.BOX, 0x1000)
     uc.hook_add(UC_HOOK_MEM_WRITE, Plane.called, begin=Plane.BOX + 28, end=Plane.BOX + 28)
+
+
+class Phys:
+    """the unit's physical memory and the display chip of a 3.0, for planedim: PhysicalMemory.dll's map gives the same address (made on first use, as zeros), and the
+    chip has what display.c looks at: an R-Car H1, a 640 x 480 output with layer 1 (ARGB8888) on it, the middle screen's output, and two layers that are in no list"""
+    pages, maps, unmaps, wrote = set(), [], [], []
+    DU, PICTURE, ROWS = 0xFFF80000, [None], 864
+    def ensure(at, n):
+        start = None
+        for pg in range((at >> 12), ((at + n - 1) >> 12) + 2):
+            new = pg <= (at + n - 1) >> 12 and pg not in Phys.pages
+            if new and start is None: start = pg
+            if not new and start is not None: uc.mem_map(start << 12, (pg - start) << 12); Phys.pages.update(range(start, pg)); start = None
+    def control(*_):
+        code = arg(1)
+        if code == 1:
+            at, n = struct.unpack("<2I", uc.mem_read(arg(2), 8)); Phys.maps.append((at, n)); Phys.ensure(at, n); w32(arg(4), at)
+        else: Phys.unmaps.append(u32(arg(2)))
+        return 1
+    def setup():
+        for at, n in ((0xFF000000, 4096), (0xFFC80000, 4096), (Phys.DU, 0x40000)): Phys.ensure(at, n)
+        w32(0xFF000044, 0x3B00)                                                        # PRR: an H1; the clock's register stays 0: it runs
+        reg = lambda at, v: w32(Phys.DU + at, v)
+        reg(0x44, 640); reg(0x4C, 480); reg(0x30044, 768); reg(0x3004C, 1024); reg(0x11020, 1)
+        reg(0x100, 1); reg(0x104, 640); reg(0x110, 640); reg(0x114, 480); reg(0x120, 0x7B200000); reg(0x124, 0x7B400000); reg(0x190, 1)      # layer 1: MR, MWR, DSXR, DSYR, DSA0R, DSA1R, DDCR4
+        reg(0x720, 0x7C000000); reg(0x710, 1024); reg(0x714, 768)                      # layer 7: where the picture of ours is made ready
+        reg(0x420, Plane.BUFFERS[0]); reg(0x424, 0x7AA00000)                           # layer 4: the video layer, with the first of the decoder's buffers
+        y, uv, green, left, right = bytearray(b"\x10") * (2048 * Phys.ROWS), bytearray(b"\x80") * (2048 * Phys.ROWS // 2), 145, 235, 81
+        for j in range(856):
+            inside = 40 <= j < 628
+            y[2048 * j:2048 * j + 748] = bytes([green]) * 748 if not inside else bytes([left]) * 374 + bytes([right]) * 374
+            if j % 2 == 0: uv[1024 * j:1024 * j + 748] = (bytes([54, 34]) * 374) if not inside else (b"\x80\x80" * 187 + bytes([90, 240]) * 187)
+        Phys.PICTURE[0] = bytes(y + uv)
+        for b in Plane.BUFFERS: Phys.ensure(b, 0x400000); uc.mem_write(b, Phys.PICTURE[0])
+        uc.hook_add(UC_HOOK_MEM_WRITE, lambda _uc, _kind, at, size, _v, _d: Phys.wrote.append(at), begin=Plane.BUFFERS[0], end=Plane.BUFFERS[-1] + 0x3FFFFF)
+    def dot(at, x, y): return u32(at + 2560 * y + 4 * x)                              # a dot of layer 1: rows of 2560 bytes
 
 
 def decode(d_):
@@ -1289,10 +1335,33 @@ def planebroken():
 
 
 def planedim():
-    """the driver display on, and the car's decoder: no picture for it, said once, and it stays as it is"""
-    connected(); press(26, 2); live(); advance(8000)
-    check("the card has no pixels: the log says so once", the_log().count("the car's decoder is in use: no picture for the driver display") == 1, re.findall(r".*\[dim\].*", the_log()))
-    check("and the driver display is not begun", "[layer]" not in the_log() and "[screen] output" not in the_log(), the_log()[-400:])
+    """the driver display on, and the car's decoder: the card is cut out of the decoder's picture, read from the address that graph30_picture publishes"""
+    Phys.setup(); connected(); press(26, 2); live(); advance(3000)
+    log = the_log()
+    check("the log says that the card is read from the decoder's picture", "the car's decoder is in use: the card is read from its picture" in log and "no picture for the driver display" not in log, re.findall(r".*\[dim\].*", log))
+    check("the address is logged: where it is, and which layer's it is", "the decoder's picture" in log and "at 90000000: in RAM, outside the display's picture window" in log and "equal to the DSA0R or DSA1R of: layer 4 (DSA0R)" in log, re.findall(r".*\[dim\] the decoder.*", log))
+    check("the guess of the colours' place is logged with the bytes there, and the averages that would be at each", "(after 864 rows of 2048 bytes, a guess for the stream's 864)" in log and "luma at the picture's start: " in log and re.search(r"averages: luma \d+, U \d+, V \d+\. If the colours came after N rows, U V would be: 856: \d+ \d+; 864: \d+ \d+; 880", log), re.findall(r".*\[dim\] (?:luma|colours|averages).*", log))
+    led = u32(Phys.DU + 0x120)
+    check("the bars come first: the white frame, and the second bar, yellow", until(lambda: Phys.dot(u32(Phys.DU + 0x120), 100, 240) == 0xFFFFFF00 and Phys.dot(u32(Phys.DU + 0x120), 3, 3) == 0xFFFFFFFF, 2000), (hex(u32(Phys.DU + 0x120)),))
+    check("the luma bytes seen in the log are the picture's first row (green)", "luma at the picture's start: 91 91 91" in log, re.findall(r".*luma at.*", log))
+    advance(5000)
+    check("the bars are over after six seconds", "[dim] the bars are over: the card from now on" in the_log(), re.findall(r".*bars.*", the_log()))
+    advance(2000)
+    led, (cx, cy) = u32(Phys.DU + 0x120), (96, 16)                                      # the visible part of the layer is 96,16 448 x 352; the card, 447 x 352, begins in it
+    check("the layer is led to the memory of ours (layer 7), and the card is in it: the left half white, the right half red", 0x7C000000 <= led < 0x7C000000 + 0x300000 and Phys.dot(led, cx + 100, cy + 176) == 0xFFFFFFFF and Phys.dot(led, cx + 350, cy + 176) == 0xFFFF0000, (hex(led), hex(Phys.dot(led, cx + 100, cy + 176)), hex(Phys.dot(led, cx + 350, cy + 176))))
+    check("its first and last row are the crop's (the rows above and below it of the picture are green), and what is outside the card is black", Phys.dot(led, cx + 100, cy) == 0xFFFFFFFF and Phys.dot(led, cx + 100, cy + 351) == 0xFFFFFFFF and Phys.dot(led, cx + 350, cy) == 0xFFFF0000 and Phys.dot(led, 5, 5) == 0xFF000000 and Phys.dot(led, cx + 100, cy + 352) == 0xFF000000, [hex(Phys.dot(led, cx + 100, cy)), hex(Phys.dot(led, cx + 100, cy + 351)), hex(Phys.dot(led, cx + 100, cy + 352))])
+    check("the decoder's buffers were mapped from their own pages, in RAM, and nothing else of RAM; the program never wrote to them", {m[0] for m in Phys.maps if 0x90000000 <= m[0] < 0xA0000000} <= {b & ~0xFFF for b in Plane.BUFFERS} and {m[0] for m in Phys.maps if 0x90000000 <= m[0] < 0xA0000000} and not Phys.wrote, ([(hex(a), n) for a, n in Phys.maps if 0x90000000 <= a < 0xA0000000], Phys.wrote[:3]))
+    check("each distinct address is logged once", len(re.findall(r"the decoder's picture \d+ at 9[0-9a-f]{7}:", the_log())) == 3 and 0 < len([m for m in Phys.maps if 0x90000000 <= m[0] < 0xA0000000]) <= 3, re.findall(r".*the decoder's picture.*", the_log()))
+    check("the map of each is as large as the brightness and the colours of the rows that are tried, 2048 a row", {m[1] for m in Phys.maps if 0x90000000 <= m[0] < 0xA0000000} == {2048 * 896 * 3 // 2}, [m for m in Phys.maps if 0x90000000 <= m[0] < 0xA0000000])
+    Plane.where = 0x30000000                                                            # an address that is not RAM: nothing is read, and the layer is given back
+    n = len(Phys.maps); advance(2500)
+    log = the_log()
+    check("an address below RAM is logged, not mapped, not read, and the card is taken away", "at 30000000: below RAM" in log and "not in RAM, or not 16-aligned, or does not map: not read" in log and len(Phys.maps) == n and u32(Phys.DU + 0x120) == 0x7B200000, (len(Phys.maps) - n, hex(u32(Phys.DU + 0x120))))
+    Plane.where = 0x90000008                                                            # in RAM, but not 16-aligned
+    advance(1500)
+    check("one that is not 16-aligned is refused as well", "at 90000008: in RAM" in the_log() and len(Phys.maps) == n, (len(Phys.maps) - n,))
+    Plane.where = None; advance(2500)
+    check("the next good address brings the card back", u32(Phys.DU + 0x120) >= 0x7C000000 and Phys.dot(u32(Phys.DU + 0x120), cx + 100, cy + 176) == 0xFFFFFFFF, hex(u32(Phys.DU + 0x120)))
 
 
 print("----", STORY)

@@ -307,6 +307,8 @@ int main(int argc, char **argv)
   check("in the order of the unit's own players: Show, RequestDisp(3), the mode; then the place, the way of drawing, and the start",
         !strcmp(calls, "show 10,56,748,856,0000;disp 3;set 12;place 0,0,748,840;style 0;style 5;pause 2;pause 3;run 2;run 3;"));
   check("the renderer gets the address of column 320, and the decoder's own stays as it was", W.address == picture_address + 320 && !W.order_bad && !W.bad_stream);
+  { g30_picture g = { 0 }; int there = graph30_picture(&g);
+    check("the address that the decoder gave is published as it was, with the stream and the first column: for the driver display", there && g.address == picture_address && g.number >= 1 && g.from == 320 && g.w == 1280 && g.h == 720 && g.coded_w == 1280 && g.coded_h == 720); }
   check("while it is up the file holds the display's old mode", file_there && file_word == 2);
   for (int i = 0; i < 5; i++) { picture(0); Sleep(20); }
   Sleep(100);
@@ -419,6 +421,8 @@ int main(int argc, char **argv)
   check("nothing has run, the display is untouched", !strstr(calls, "run") && !strstr(calls, "show") && the_mode == 2);
   graph30_place(10, 56, 748, 856); n = settings_of(748, 856); graph30_give(stream, (u32)n); picture(1);
   check("the picture is on the plane", until_state(G30_PICTURE, 3000) && the_mode == 12 && W.address == picture_address && !W.order_bad && W.dest[2] == 748 && W.dest[3] == 856);
+  { g30_picture g = { 0 }; int there = graph30_picture(&g);
+    check("with no column to cut off the address is published all the same", there && g.address == picture_address && g.number >= 1 && g.from == 0 && g.w == 748 && g.h == 856 && W.address == picture_address); }
   check("each step was on the disk before it was taken", !W.unsynced && strstr(said, "[step] ending the unit's own player") && strstr(said, "[step] the first picture goes into the decoder"));
   check("closes, and all is given back", graph30_close() && !refs() && !W.com && the_mode == 2 && !file_there && !graph30_alone());
   fresh(); PLAYER();

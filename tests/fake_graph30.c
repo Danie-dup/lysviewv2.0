@@ -5,7 +5,7 @@
 #include "graph30.h"
 
 enum { BOX_AT = 0x71000000 };
-enum { OPEN = 1, GIVE, CLOSE, STATE, SHOWN, ALONE, WAITING, ROOM, WANTS_KEY, PLACE, TIDY, COVERED, CHECK, END, EXPECT, ANEW };      /* as in Plane.CALLS */
+enum { OPEN = 1, GIVE, CLOSE, STATE, SHOWN, ALONE, WAITING, ROOM, WANTS_KEY, PLACE, TIDY, COVERED, CHECK, END, EXPECT, ANEW, PICTURE };      /* as in Plane.CALLS */
 typedef struct { int answer, a[6], what; } box;
 
 static int ask(int what, int a, int b, int c, int d, int e, int f)
@@ -32,3 +32,10 @@ void graph30_check(void) { ask(CHECK, 0, 0, 0, 0, 0, 0); }
 int graph30_end(void) { return ask(END, 0, 0, 0, 0, 0, 0); }
 void graph30_expect(int w, int h) { ask(EXPECT, w, h, 0, 0, 0, 0); }
 void graph30_anew(void) { ask(ANEW, 0, 0, 0, 0, 0, 0); }
+/* the newest picture's address, as the decoder would publish it: one call for each of its fields (0 address, 1 number, 2 w, 3 h, 4 from, 5 coded w, 6 coded h) */
+int graph30_picture(g30_picture *o)
+{
+  o->address = (unsigned)ask(PICTURE, 0, 0, 0, 0, 0, 0); o->number = (unsigned)ask(PICTURE, 1, 0, 0, 0, 0, 0); o->w = ask(PICTURE, 2, 0, 0, 0, 0, 0); o->h = ask(PICTURE, 3, 0, 0, 0, 0, 0);
+  o->from = ask(PICTURE, 4, 0, 0, 0, 0, 0); o->coded_w = ask(PICTURE, 5, 0, 0, 0, 0, 0); o->coded_h = ask(PICTURE, 6, 0, 0, 0, 0, 0);
+  return o->number != 0;
+}
