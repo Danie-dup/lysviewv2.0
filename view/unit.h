@@ -1,4 +1,4 @@
-/* unit.h - what the files of Lysview share. Everything here is C; the window is C++ (shell.cpp). */
+/* unit.h - what the files of CarPlay+ share. Everything here is C; the window is C++ (shell.cpp). */
 #pragma once
 #include <ihu/ihu.h>
 #include "util.h"
@@ -80,7 +80,7 @@ int video_crop(int x, int y, int w, int h, u8 *out, u32 room, unsigned *number);
 /* ---- screen.c ---- */
 void screen_swapped(void);                             /* after each time the window was drawn */
 int screen_start(void);
-void screen_place(int x, int y, int w, int h, int web);      /* web: the browser's picture, not the iPhone's */
+void screen_place(int x, int y, int w, int h);        /* where the iPhone's picture goes; w 0: nowhere */
 void screen_draw(void);
 extern volatile unsigned screen_drawn;
 
@@ -92,26 +92,11 @@ void display_show(int what);                           /* DISPLAY_...; 0 ends it
 void display_end(void);                                /* the same, and waits until it is put back: before the program ends */
 void display_crashed(void);                            /* in a crash: if a layer was led aside, the car's own addresses */
 
-/* ---- web.c ---- */
-extern volatile int web_state;                         /* web.h: WEB_... */
-void web_command_in(int what, int value);
-void web_beat(void);                                   /* a hundred times a second */
-unsigned web_picture(void);                            /* the number of the newest picture, 0: none */
-int web_progress(void);
-int web_typing(void);
-unsigned web_text(const u16 **url, const u16 **title); /* counts up when they are new */
-const u32 *web_take(int *w, int *h, int *fresh);       /* drawing thread; then web_taken */
-void web_taken(void);
-
 /* ---- car.c: doors, windows, tyres and the trip computer, from the unit's QtVictoriaIF.dll ---- */
 extern char car_says[220];                             /* numbers for qml/Car.qml, "": none yet */
 void car_beat(void);                                   /* once a second, on the window's thread */
 void car_normal(void);                                 /* everything is shut and right now */
 
-/* ---- unit.cpp ---- */
-int unit_start(void *block);                           /* web_block; again for each start of the browser; 0: no site can be registered */
-void unit_beat(void);
-void unit_end(void);                                   /* gives the site back */
 #ifdef __cplusplus
 }
 #endif

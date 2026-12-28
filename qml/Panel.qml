@@ -1,4 +1,4 @@
-// Lysview - a list on one card; its lines are Stops.
+// CarPlay+ - a list on one card; its lines are Stops.
 import QtQuick 2.0
 
 Rectangle {

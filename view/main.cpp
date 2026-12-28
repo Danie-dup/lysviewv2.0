@@ -1,11 +1,10 @@
-/* main.cpp - Lysview's page (Lysview.exe), started by QtArbiter when the tile is opened.
+/* main.cpp - CarPlay+'s page (ViewProcess of app.conf), started by QtArbiter when the tile is opened.
  *
  * It registers with the unit under the ID on its command line (args.h), shows qml\main.qml with the unit's own Qt 5.1, answers
  * the HMI (shell.cpp) and gets the phone's picture from the unit's own CarPlay programs (carplay.c).
  * The start-up is SPAppstore's, which runs on a car. */
 #include "view.h"
 #include "args.h"
-#include "web.h"
 
 void operator delete(void *) noexcept {}                 /* nothing here is ever freed */
 void operator delete(void *, unsigned int) noexcept {}
@@ -32,7 +31,7 @@ extern "C" int ihu_main(void)
   g_data = data;
   log_start();
   args_get(&args);
-  LOG("[view] Lysview " APP_VERSION " in %S, %d arguments: %S; ihu_main at %x", dir, args.argc - 1, ihu_cmdline ? ihu_cmdline : L"(none)", (unsigned)ihu_main);
+  LOG("[view] CarPlay+ " APP_VERSION " in %S, %d arguments: %S; ihu_main at %x", dir, args.argc - 1, ihu_cmdline ? ihu_cmdline : L"(none)", (unsigned)ihu_main);
   log_run();
 
   wsprintfW(qdir, L"%sqml", dir);
@@ -63,7 +62,6 @@ extern "C" int ihu_main(void)
   int rc = QGuiApplication::exec();
   carplay_end();
   display_end();                                           /* what the driver display showed is put back */
-  web_command_in(WEB_OPEN, 0);
   LOG("[view] exit %d", rc);
   Sleep(400);
   return rc;

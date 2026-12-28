@@ -1,4 +1,4 @@
-/* screen.c - the iPhone's picture, two OpenGL ES 2 textures (brightness and colour), or the browser's, one, drawn over Qt's own drawing.
+/* screen.c - the iPhone's picture, two OpenGL ES 2 textures (brightness and colour), drawn over Qt's own drawing.
  *
  * It runs inside Qt's afterRendering signal, with Qt's context current, and leaves every setting as it was. The
  * functions are looked up in the library that the unit's Qt itself uses. None that takes a float is called: the
@@ -32,11 +32,11 @@ enum {
 GL(X)
 #undef X
 
-static volatile int px, py, pw, ph, pweb;
+static volatile int px, py, pw, ph;
 static int state;                                      /* 0 not set up, 1 ready, -1 it cannot be done */
 enum { WAYS = 3, ROUND = 20, ROUNDS = 18 };
-static unsigned programs[4][WAYS], *program, web_program, texture[3 * WAYS + 1];      /* programs: + 1 = the colours are two planes, + 2 = drawn smaller than it is; textures: brightness and colour, or both colours, for each way; the last is the browser's */
-static int web_w, web_h, last_kind = -1;
+static unsigned programs[4][WAYS], *program, texture[3 * WAYS];      /* programs: + 1 = the colours are two planes, + 2 = drawn smaller than it is; textures: brightness and colour, or both colours, for each way */
+static int last_kind = -1;
 static video_picture tex;                              /* what the textures are made for */
 volatile unsigned screen_drawn;
 
@@ -94,7 +94,7 @@ int screen_start(void)
   return 1;
 }
 
-void screen_place(int x, int y, int w, int h, int web) { pw = 0; px = x; py = y; ph = h; pweb = web; pw = w; }
+void screen_place(int x, int y, int w, int h) { pw = 0; px = x; py = y; ph = h; pw = w; }
 
 static const char vertex_text[] =                      /* t: v, where the rows are longer than the picture is wide */
   "attribute highp vec2 p; uniform highp float share; varying highp vec2 v, t;"
@@ -134,10 +134,6 @@ static const char fragment_text[] =
   "  gl_FragColor = vec4(l + 1.596 * e.y, l - 0.3918 * e.x - 0.813 * e.y, l + 2.0172 * e.x, 1.0);\n"
   "}\n";
 static const char *const way_text[WAYS] = { "", "#define PACKED\n#define ORDER rgba\n", "#define PACKED\n#define ORDER bgra\n" };
-
-static const char web_fragment[] =                       /* its bytes are blue, green, red, nothing */
-  "uniform sampler2D y; varying highp vec2 v, t;"
-  "void main() { gl_FragColor = vec4(texture2D(y, v).bgr, 1.0); }";
 
 static unsigned shader(unsigned kind, const char *const *text, int texts)
 {
@@ -183,11 +179,9 @@ static int make_ways(int kind)                         /* 0: not even the plain 
 
 static int set_up(void)
 {
-  static const char *const web[] = { web_fragment };
-  web_program = make(web, 1);
-  glGenTextures(3 * WAYS + 1, texture);
-  for (int i = 0; i < 3 * WAYS + 1; i++) {
-    int filter = i < 3 || i == 3 * WAYS ? LINEAR : NEAREST;
+  glGenTextures(3 * WAYS, texture);
+  for (int i = 0; i < 3 * WAYS; i++) {
+    int filter = i < 3 ? LINEAR : NEAREST;
     glBindTexture(TEXTURE_2D, texture[i]);
     glTexParameteri(TEXTURE_2D, MIN, filter);
     glTexParameteri(TEXTURE_2D, MAG, filter);
@@ -225,14 +219,12 @@ void screen_draw(void)
 {
   static const float corners[] = { -1, -1, 1, -1, -1, 1, 1, 1 };
   static const unsigned switches[] = { BLEND, DEPTH, SCISSOR, CULL, STENCIL };
-  int w = pw, h = ph, cw = 0, ch = 0, view[4], prog, buffer, unit, bound[3], attrib, align;
+  int w = pw, h = ph, view[4], prog, buffer, unit, bound[3], attrib, align;
   unsigned char on[5];
   static video_picture p;
   timing = 0;
   if (state < 0 || w <= 0 || h <= 0) return;
-  int web = pweb;
-  const u32 *page = web ? web_take(&cw, &ch, &p.fresh) : 0;
-  if (web ? !page || cw != w || ch != h : !video_take(&p)) return;      /* the page's place has just changed: its next picture fits */
+  if (!video_take(&p)) return;
   u32 t = GetTickCount();
 
   glGetIntegerv(VIEWPORT, view);
@@ -248,16 +240,9 @@ void screen_draw(void)
 
   int first = !state;
   if (first) state = set_up();
-  if (state > 0 && (!web || web_program)) {
+  if (state > 0) {
     glPixelStorei(ALIGNMENT, 4);
-    if (web) {
-      glUseProgram(web_program);
-      glBindTexture(TEXTURE_2D, texture[3 * WAYS]);
-      if (cw != web_w || ch != web_h) glTexImage2D(TEXTURE_2D, 0, RGBA, cw, ch, 0, RGBA, UNSIGNED_BYTE, page);
-      else if (p.fresh) glTexSubImage2D(TEXTURE_2D, 0, 0, 0, cw, ch, RGBA, UNSIGNED_BYTE, page);
-      web_w = cw; web_h = ch;
-      web_taken();
-    } else {
+    {
       int planes = p.v ? 3 : 2, kind = (p.v != 0) + 2 * (p.w != w || p.h != h);
       if (kind != last_kind) {
         if (!make_ways(kind)) state = -1;
@@ -299,7 +284,7 @@ void screen_draw(void)
     glEnableVertexAttribArray(0);
     glVertexAttribPointer(0, 2, FLOAT, 0, 0, corners);
     glDrawArrays(TRIANGLE_STRIP, 0, 4);
-    if (p.fresh && !web) screen_drawn++;
+    if (p.fresh) screen_drawn++;
     if (first) LOG("[screen] first picture drawn at %d,%d %dx%d, window %dx%d, OpenGL error %u", px, py, w, h, view[2], view[3], glGetError());
   }
 
@@ -311,5 +296,5 @@ void screen_draw(void)
   glBindBuffer(ARRAY_BUFFER, (unsigned)buffer);
   glUseProgram((unsigned)prog);
   glViewport(view[0], view[1], view[2], view[3]);
-  if (p.fresh && !web && !first) { began = t; timing = state > 0; }
+  if (p.fresh && !first) { began = t; timing = state > 0; }
 }

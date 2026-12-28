@@ -1,7 +1,8 @@
-Lysview | Personal, noncommercial project
+CarPlay+ 1.0.0 | Personal, noncommercial project
 Experimental. Not affiliated with Volvo or Apple.
 
 Copyright (C) 2026 Zephyre195
+CarPlay+ is a fork of Lysview by kaamo5 for the IHU 3.0, itself a fork of lysviewv2.0 by Lystic317 (Lysview 2.0, GPL 2.0).
 Copyright (C) 2026 aaayd (https://github.com/aaayd): the window, log, H.264, video decoder and drawing code come from
 SensusAuto 0.1.0-beta and SensusMirror 0.2.2-beta (https://github.com/aaayd/SPAppstore-Repo, branch beta).
 
@@ -13,11 +14,7 @@ Credit to sls13n for Sensus Qt interface research (MIT).
 OpenIHU also showed that CarPlay can fill a Sensus screen, and what size in millimetres it needs.
 
 On an IHU 3.0 the video is decoded by FFmpeg 7.1.6 (https://ffmpeg.org): GNU Lesser General Public License 2.1 or later, see ffmpeg.txt.
-Its files are unmodified. What stands between them and Lysview (ihu/h264) is under the same licence, and partly made from FFmpeg's own files:
+Its files are unmodified. What stands between them and CarPlay+ (ihu/h264) is under the same licence, and partly made from FFmpeg's own files:
 each file says from which.
 
 No vehicle software, CarPlay implementation or Qt libraries are included.
-
-ca.pem is Mozilla's list of certificate authorities, as the Python package certifi has it: Mozilla Public License 2.0, https://mozilla.org/MPL/2.0/.
-How a site is registered with the unit was found by aaayd for SPAppstore.
-JPEG pictures are decoded by stb_image by Sean Barrett and others (public domain, https://github.com/nothings/stb).

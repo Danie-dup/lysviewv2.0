@@ -1,4 +1,4 @@
-// Lysview - what the car says about itself (view/car.c): doors, windows, tyres, fuel and trip. From Zephyre195's Lysview 2.0 (GPL 2.0).
+// CarPlay+ - what the car says about itself (view/car.c): doors, windows, tyres, fuel and trip. From Zephyre195's Lysview 2.0 (GPL 2.0).
 import QtQuick 2.0
 
 Item {

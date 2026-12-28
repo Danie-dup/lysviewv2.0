@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Lysview - builds the car app.
+"""CarPlay+ - builds the car app.
 
   python build.py            build/pkg: the app folder as it sits on the unit
   python build.py usb <XX>   the same, then build/usb: the VBF for a USB stick. XX: two capital letters,
                              higher than any that were installed before
 
-Needs `pip install ziglang pillow certifi`."""
+Needs `pip install ziglang pillow`."""
 import glob
 import math
 import os
@@ -15,7 +15,6 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
-import certifi
 from PIL import Image, ImageDraw, ImageFilter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -64,24 +63,21 @@ def compile_all(cc, flags, sources, objdir):
 
 
 def program():
-    """Lysview.exe, the window, and Web.exe, the browser"""
+    """the program (CONF["ViewProcess"]): the window, CarPlay, the car and the driver display"""
     tc = toolchain.Ihu(SDK, OUT)
-    view, web = os.path.join(HERE, "view"), os.path.join(HERE, "web")
+    view = os.path.join(HERE, "view")
     tc.imports("coredll", [os.path.join(SDK, "spec", "coredll.spec"), os.path.join(view, "coredll_more.spec")])
     flags = tc.cflags + ["-Wall", "-Wextra", "-Wframe-larger-than=3900", "-I" + os.path.join(HERE, "ihu", "libc"), "-ffile-prefix-map=%s=." % HERE, '-DAPP_VERSION="%s"' % CONF["VersionName"]]
-    exes = []
     shutil.rmtree(os.path.join(OUT, "ff"), ignore_errors=True)
     os.makedirs(os.path.join(OUT, "ff"))
     ff = compile_all(tc.cc, tc.cflags + ["-ffile-prefix-map=%s=." % HERE] + FF_FLAGS, FF_SOURCES, os.path.join(OUT, "ff"))
-    for exe, folder, libs, more in ((CONF["ViewProcess"], view, "qt", []), ("Web.exe", web, "webqt", [os.path.join(view, "util.c"), os.path.join(view, "rt_div.c")])):
-        tc.cxx_imports(libs, os.path.join(folder, "qt.imports"))
-        objdir = os.path.join(OUT, os.path.basename(folder))
-        shutil.rmtree(objdir, ignore_errors=True)
-        os.makedirs(objdir)
-        c = compile_all(tc.cc, flags, sorted(glob.glob(folder + "/*.c")) + more, objdir)
-        cxx = compile_all(tc.cxx, flags + tc.cxxflags, sorted(glob.glob(folder + "/*.cpp")), objdir)
-        exes.append(tc.link(exe, c + cxx + (ff if folder == view else []), ["coredll", libs]))
-    return exes
+    tc.cxx_imports("qt", os.path.join(view, "qt.imports"))
+    objdir = os.path.join(OUT, "view")
+    shutil.rmtree(objdir, ignore_errors=True)
+    os.makedirs(objdir)
+    c = compile_all(tc.cc, flags, sorted(glob.glob(view + "/*.c")), objdir)
+    cxx = compile_all(tc.cxx, flags + tc.cxxflags, sorted(glob.glob(view + "/*.cpp")), objdir)
+    return tc.link(CONF["ViewProcess"], c + cxx + ff, ["coredll", "qt"])
 
 
 def glyph(name, colour="#ffffff"):
@@ -96,39 +92,17 @@ def glyph(name, colour="#ffffff"):
         for x, y in p: d.ellipse([x - w * k / 2, y - w * k / 2, x + w * k / 2, y + w * k / 2], fill=colour)
     def ring(x, y, r, w=5): d.ellipse([(x - r) * k, (y - r) * k, (x + r) * k, (y + r) * k], outline=colour, width=w * k)
     def dot(x, y, r, c=colour): d.ellipse([(x - r) * k, (y - r) * k, (x + r) * k, (y + r) * k], fill=c)
-    def box(x0, y0, x1, y1, r, c=colour): d.rounded_rectangle([x0 * k, y0 * k, x1 * k, y1 * k], r * k, fill=c)
-    def shape(*p, c=colour): d.polygon([(x * k, y * k) for x, y in p], fill=c)
-    if name == "web":
-        ring(32, 32, 24, 4); d.ellipse([22 * k, 8 * k, 42 * k, 56 * k], outline=colour, width=4 * k); line((9, 32), (55, 32), w=4)
-    elif name == "news":
-        box(7, 11, 57, 53, 7); box(11, 15, 53, 49, 4, clear); box(17, 21, 31, 34, 2)
-        for x0, x1, y in ((37, 47, 21), (37, 47, 30), (17, 47, 40)): box(x0, y, x1, y + 4, 2)
-    elif name == "wiki":
-        line((8, 17), (20, 50), (31, 24), w=5); line((29, 17), (43, 50), (56, 17), w=5)
-    elif name == "video":
-        box(6, 13, 58, 51, 12); box(10, 17, 54, 47, 9, clear); shape((27, 24), (27, 40), (41, 32))
-    elif name == "game":
-        for i in range(9): box(10 + i % 3 * 16, 10 + i // 3 * 16, 22 + i % 3 * 16, 22 + i // 3 * 16, 3, colour if i % 2 else (255, 255, 255, 90))
-    elif name == "home":
-        for x, y in ((9, 9), (35, 9), (9, 35), (35, 35)): box(x, y, x + 20, y + 20, 5)
-    elif name == "settings":
+    if name == "settings":
         for y, x in ((22, 42), (42, 22)): line((7, y), (57, y), w=4); dot(x, y, 8, clear); ring(x, y, 8, 4)
-    elif name == "sites":
-        for y in (16, 32, 48): dot(13, y, 4); line((25, y), (53, y))
-    elif name == "search":
-        ring(27, 27, 18); line((41, 41), (54, 54), w=7)
     elif name == "stop": line((16, 16), (48, 48), w=6); line((48, 16), (16, 48), w=6)
-    elif name == "reload":
-        d.arc([11 * k, 11 * k, 53 * k, 53 * k], 20, 310, fill=colour, width=6 * k); shape((41, 22), (57, 24), (53, 8))
     else:
-        turn = {"back": 0, "up": 1, "forward": 2, "down": 3}[name]
         arrow = [(40, 12), (20, 32), (40, 52)]
-        for _ in range(turn): arrow = [(64 - y, x) for x, y in arrow]
+        if name == "forward": arrow = [(64 - y, x) for x, y in [(64 - y, x) for x, y in arrow]]       # turned half way round
         line(*arrow, w=7)
     return pic.resize((64, 64), Image.LANCZOS)
 
 
-GLYPHS = ("web", "news", "wiki", "video", "game", "home", "settings", "sites", "search", "stop", "reload", "back", "up", "forward", "down")
+GLYPHS = ("settings", "stop", "back", "forward")
 
 
 def curve(*points, steps=24):
@@ -214,7 +188,7 @@ def icon(side, share):
 
 
 def package():
-    exes = program()
+    exe = program()
     shutil.rmtree(PKG, ignore_errors=True)
     shutil.copytree(os.path.join(HERE, "qml"), os.path.join(PKG, "qml"))
     for name, side, share in (("app_pane", 84, 0.68), ("icon", 84, 0.68), ("mini", 80, 0.8), ("tile_icon", 176, 0.8)):
@@ -222,9 +196,7 @@ def package():
     for name in GLYPHS:
         glyph(name).save(os.path.join(PKG, "qml", name + ".png"))
     own_car().save(os.path.join(PKG, "qml", "car.png"))
-    for exe in exes:
-        shutil.copy(exe, PKG)
-    shutil.copy(certifi.where(), os.path.join(PKG, "ca.pem"))      # Mozilla's list of who may vouch for a web site
+    shutil.copy(exe, PKG)
     os.makedirs(os.path.join(PKG, "licenses"))
     shutil.copy(os.path.join(HERE, "LICENSE"), os.path.join(PKG, "licenses", "GPL-2.0.txt"))
     shutil.copy(os.path.join(HERE, "ihu", "openihu", "LICENSE"), os.path.join(PKG, "licenses", "openihu.txt"))

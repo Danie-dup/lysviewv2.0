@@ -1,4 +1,4 @@
-// Lysview - a round button with a picture and no words; `name` says what it does.
+// CarPlay+ - a round button with a picture and no words; `name` says what it does.
 import QtQuick 2.0
 import "Theme.js" as T
 

@@ -1,4 +1,4 @@
-// Lysview - a row of the settings: what it is, what it does, and a switch.
+// CarPlay+ - a row of the settings: what it is, what it does, and a switch.
 import QtQuick 2.0
 import "Theme.js" as T
 

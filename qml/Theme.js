@@ -1,4 +1,4 @@
-// Lysview - the colours of the whole app, by the role they play. Change them here only.
+// CarPlay+ - the colours of the whole app, by the role they play. Change them here only.
 .pragma library
 
 var surface = "#0a0b0d"            // behind everything

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs Lysview.exe, the very file for the unit, in an ARM emulator.
+"""Runs the very file for the unit (CarPlay+, ViewProcess of app.conf: Lysview.exe), in an ARM emulator.
 
   python build.py && python tests/test_unit.py [story] [-v]        needs: pip install "unicorn>=2"
 
@@ -15,7 +15,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
-STORIES = ["show", "small", "menu", "jam", "silent", "nothing", "gone", "stale", "other", "closed", "refused", "back", "busy", "chosen", "words", "leave", "own", "faster", "clock", "swipes", "broken", "early", "again", "web", "nosite", "replug", "handed", "nolist"]
+STORIES = ["show", "small", "menu", "jam", "silent", "nothing", "gone", "stale", "other", "closed", "refused", "back", "busy", "chosen", "words", "leave", "own", "faster", "clock", "swipes", "broken", "early", "again", "replug", "handed", "nolist"]
 STORIES += [s + "@3.0" for s in STORIES] + ["soft@3.0", "hurt@3.0", "lag@3.0", "late@3.0", "slow", "slow@3.0", "race", "race@3.0", "race2@3.0", "quick", "quick@3.0", "steady@3.0"]              # the same with the other known unit, and its own: no decoder library
 if len(sys.argv) < 2 or sys.argv[1] not in STORIES:
     with ThreadPoolExecutor(min(len(STORIES), os.cpu_count() or 1)) as pool:       # each story is a program of its own
@@ -186,23 +186,6 @@ running, free_mb = ["nk.exe", "QtArbiter.exe", "DiPO.exe", EXE], 2000
 MAY_WRITE = re.compile(r"\\HDD3\\Qt\\0x000000B9\\(data|app\\log\.txt)|\\UH2\\lysview\\", re.I)
 
 
-class Browser:
-    """Web.exe's side of the shared memory (view/web.h). test_web.py runs the real one"""
-    SIZE, COMMANDS, STATE, URL, TITLE, LINES, PIXELS = 22772 + 2 * 4 * 748 * 760, 284, 2348, 2364, 3164, 3572, 22772
-    at, starts, killed, gone, handle, framework, listener = 0, [], 0, set(), 0, [], 0
-
-    def got():
-        """the commands that have come"""
-        b, put = Browser.at, u32(Browser.at + 276)
-        c = [struct.unpack("<2i", uc.mem_read(b + 284 + 8 * (i % 256), 8)) for i in range(u32(b + 280), put)]
-        w32(b + 280, put)
-        return c
-
-    def draw(h, colour):
-        b, n = Browser.at, u32(Browser.at + 2332) + 1
-        uc.mem_write(b + Browser.PIXELS + (n & 1) * 4 * 748 * 760, struct.pack("<I", colour) * 748 * h); w32(b + 2340 + 4 * (n & 1), h); w32(b + 2332, n)
-
-
 class Decoder:
     comp, cb, state, ports, buffers, inputs, free_out, given, made, freed, delay, deaf, ready = 0, 0, 1, {}, {0: [], 1: []}, [], [], [], 0, 0, 0, False, 0
     use, open_, takes = "", 0, 100
@@ -262,11 +245,6 @@ def on_call(_uc, at, _size, _):
         if files[arg(0)] == "event DIPOQUEUEEVENT": events[arg(0)] = False; Car.signal()
         if files[arg(0)] == "event UI_FUNCDB_SERVER_FUNCWAIT_07": Car.signalled = True
         if files[arg(0)] == "event EVHANDLER_EVNAME_7": Car.woken = True
-    elif n == "CreateProcessW":
-        assert wstr(arg(0)) == HOME + "app\\Web.exe"; h = handle("browser"); Browser.starts.append(int(wstr(arg(1)))); Browser.handle = h; w32(arg(9), h, handle("thread"), 1, 2); r = 1
-    elif n == "TerminateProcess": assert files[arg(0)] == "browser"; Browser.killed += 1; Browser.gone.add(arg(0)); r = 1
-    elif n == "GetExitCodeProcess": w32(arg(1), 0xC0000005); r = 1
-    elif n == "WaitForSingleObject" and files[arg(0)] == "browser": assert arg(1) == 0; r = 0 if arg(0) in Browser.gone else 258
     elif n == "WaitForSingleObject":
         e, ms = arg(0), arg(1)
         if files[e] == "mutex UI_FUNCDB_QUEUE_SYNC_FUNCTION_07" and Car.locked:
@@ -284,10 +262,6 @@ def on_call(_uc, at, _size, _):
     elif n == "SetLastError": last_error = arg(0)
     elif n == "GetDiskFreeSpaceExW": uc.mem_write(arg(1), struct.pack("<Q", free_mb << 20)); r = 1
     elif n == "GetModuleFileNameW": wput(arg(1), HOME + "app\\" + EXE); r = len(HOME) + 4 + len(EXE)
-    elif n == "CreateFileMappingW" and wstr(arg(5)) == "LysviewWeb":
-        assert arg(4) == Browser.SIZE, arg(4)
-        if not Browser.at: Browser.at = 0x50000000; uc.mem_map(Browser.at, 0x500000); Car.shared["LysviewWeb"] = Browser.at
-        r = handle("LysviewWeb")
     elif n == "CreateFileMappingW": r = handle(wstr(arg(5))); last_error = 183 if files[r] in Car.shared else 0
     elif n == "MapViewOfFile": r = Car.shared[files[arg(0)]]
     elif n == "UnmapViewOfFile": assert arg(0) in Car.shared.values(); r = 1
@@ -394,13 +368,8 @@ def on_call(_uc, at, _size, _):
     elif n.startswith("?setSource"): props["source"] = wstr(u32(arg(1)))
     elif n == "??0QVariant@@QAA@H@Z": w32(arg(0), arg(1)); r = arg(0)
     elif n == "??0QVariant@@QAA@ABVQString@@@Z": w32(arg(0), u32(arg(1))); r = arg(0)
-    # the unit's network framework
     elif n.startswith("?GetInstance@QVICIF"): r = 0x7000F100
-    elif n.startswith("?SetOnEventCallback@"): Browser.framework.append("on"); Browser.listener = arg(1); r = int(STORY != "nosite")
-    elif n.startswith("?SetOffEventCallback@"): Browser.framework.append("off"); r = 1
-    elif n.startswith("?RequestStreamConnection@"): assert (arg(2), arg(3)) == (1, 0); Browser.framework.append(cstr(u32(arg(1)))[:u32(arg(1) + 4)]); r = 1
-    elif n.startswith("?RequestStreamControl@"): Browser.framework.append(arg(1)); r = 1
-    elif n.startswith("?setProperty"): props[cstr(arg(1))] = wstr(u32(arg(2))) if cstr(arg(1)) in ("webUrl", "webTitle") else i32(arg(2)); r = 1
+    elif n.startswith("?setProperty"): props[cstr(arg(1))] = i32(arg(2)); r = 1
     elif n.startswith("?rootObject"): r = 0x7000F000
     elif n.startswith("?connect@"): links[cstr(arg(2))[1:]] = (arg(3), cstr(arg(4))[1:], arg(5)); w32(arg(0), 1); r = arg(0)
     elif n.startswith("?startTimer"): timers[len(timers) + 1] = [arg(1), now + arg(1), arg(0)]; r = len(timers)
@@ -454,7 +423,7 @@ def settings(w, h):
 
 
 class GPU:
-    """what is bound, what each texture is of, and how long it takes to fill one. Textures 11 to 19 are brightness and one or two colours of the three ways, 20 is the browser's"""
+    """what is bound, what each texture is of, and how long it takes to fill one. Textures 11 to 19 are brightness and one or two colours of the three ways"""
     unit, bound, size, of, lost, wrong, error, no_bgra = 0, [0] * 4, {}, {}, 0, [], 0, False
     planes = {}
     cost = 0, 0, 0                                    # ms, for each way
@@ -462,7 +431,6 @@ class GPU:
     @staticmethod
     def fill(w, h, form, at):
         t = GPU.bound[GPU.unit]
-        if t == 20: return
         if GPU.size.get(t) != (w, h, form): GPU.wrong.append((t, w, h, form))
         bytes_ = w * h * {0x1909: 1, 0x190A: 2}.get(form, 4)
         GPU.of[t] = at - (2 * bytes_ if (t - 11) % 3 else 0)                           # where its picture begins: the colour is half as much, after the brightness
@@ -471,7 +439,7 @@ class GPU:
     @staticmethod
     def draw():
         a, b = GPU.bound[:2]
-        if a != 20 and (b != a + 1 or GPU.of.get(a) is None or GPU.of[a] != GPU.of.get(b)): GPU.wrong.append(("of two pictures", a, b))
+        if (b != a + 1 or GPU.of.get(a) is None or GPU.of[a] != GPU.of.get(b)): GPU.wrong.append(("of two pictures", a, b))
 
 
 REAL, shown = STORY in ("soft", "hurt", "lag"), []         # a real video, decoded by the program itself
@@ -1023,13 +991,13 @@ def words():
     start(); place(4); advance(900)
     check("the program of the car's CarPlay is there, and no iPhone", now_is("car") == (1,), props)
     place(2); advance(500)
-    check("the collapsed tile says that CarPlay waits for an iPhone, in its name", tiles and tiles[-1][0] == "CarPlay - Connect the iPhone" and tiles[-1][1] == "", tiles)
+    check("the collapsed tile says that CarPlay waits for an iPhone, in its name", tiles and tiles[-1][0] == "CarPlay+ \u00b7 Connect the iPhone" and tiles[-1][1] == "", tiles)
     n = len(tiles); Car.connect(); advance(8000)
-    check("the iPhone comes: the name follows, once, a few seconds later and not at every look", len(tiles) == n + 1 and tiles[-1][0] == "CarPlay - iPhone connected", tiles[n:])
+    check("the iPhone comes: the name follows, once, a few seconds later and not at every look", len(tiles) == n + 1 and tiles[-1][0] == "CarPlay+ \u00b7 iPhone connected", tiles[n:])
     advance(8000); check("and nothing is registered again while nothing changes", len(tiles) == n + 1, tiles[n:])
     place(3); advance(300); check("with the app open the tile is empty", tiles[-1] == ("", ""), tiles[-1])
-    place(2); advance(300); check("and given again after a change of the widget's state", tiles[-1][0] == "CarPlay - iPhone connected", tiles[-1])
-    check("the log says what was given", 'name "CarPlay - iPhone connected", second line ""' in the_log(), the_log()[-400:])
+    place(2); advance(300); check("and given again after a change of the widget's state", tiles[-1][0] == "CarPlay+ \u00b7 iPhone connected", tiles[-1])
+    check("the log says what was given", 'name "CarPlay+ \xc2\xb7 iPhone connected", second line ""' in the_log(), the_log()[-400:])
     check("never more than 63 characters", all(len(a) < 64 and len(b) < 64 for a, b in tiles), tiles)
 
 
@@ -1144,39 +1112,6 @@ def again():
     press(1, 1); advance(600); check("and a tap sets it", picture_size() == Car.OURS)
 
 
-def web():
-    B = Browser
-    start(); place(4); advance(300)
-    check("nothing of the browser is touched before it is wanted", not B.at and not B.framework and not any("QVICIF" in n for n in names))
-    press(10, 656); [press(11, ord(c)) for c in "https://bbc.co.uk"]; press(12, 0)
-    check("Web.exe is started once, with the number that is in the memory", len(B.starts) == 1 and u32(B.at) == B.starts[0] > 0, B.starts)
-    check("the address waits for it", B.got() == [(18, 656), (18, 656)] + [(11, ord(c)) for c in "https://bbc.co.uk"] + [(12, 0)])
-    advance(300); check("the page says that it starts", props["webState"] == 1, props)
-    beat = u32(B.at + 4); uc.mem_write(B.at + 20, b"bbc.co.uk\0"); w32(B.at + 8, 1); advance(300)
-    check("a site is registered with the unit as a car wants it", B.framework == ["on", "https://bbc.co.uk:443/", 0] and u32(B.at + 12) == 0 and u32(B.at + 4) > beat, B.framework)
-    advance(2200); check("no word for two seconds is a yes", (u32(B.at + 12), u32(B.at + 16)) == (1, 1))
-    uc.mem_write(B.at + 20, b"example.org\0"); w32(B.at + 8, 2); advance(100); call(u32(u32(B.listener) + 8), B.listener, 5, 0, 0); advance(100)
-    check("the next site: the first is given back, and a no is a no", B.framework[3:8] == [1, "off", "on", "https://example.org:443/", 0] and (u32(B.at + 12), u32(B.at + 16)) == (2, 0), B.framework)
-    w32(B.at + B.STATE, 3, 100, 1); wput(B.at + B.URL, "https://bbc.co.uk/"); wput(B.at + B.TITLE, "Home"); w32(B.at + 2360, 1); advance(300)
-    check("the page hears how things stand", now_is("webState", "webTyping", "webUrl", "webTitle") == (3, 1, "https://bbc.co.uk/", "Home"), props)
-    drawn.clear(); B.draw(656, 0xFF112233); advance(60)
-    check("the picture is drawn below the address line, blue first", drawn.get("at") == place_of(10, 156, 748, 656) and drawn[0x1908][:2] == (748, 656) and drawn[0x1908][2][:4] == b"\x33\x22\x11\xff", drawn)
-    check("and the browser is told, so that it makes the next", u32(B.at + 2336) == 1)
-    drawn.clear(); press(18, 380); advance(60); check("while the keyboard comes up, the old picture is not drawn over it", "at" not in drawn)
-    B.draw(380, 0xFF445566); advance(60); check("then the smaller one is", drawn.get("at") == place_of(10, 156, 748, 380), drawn)
-    uc.mem_write(B.at + B.LINES, b"hello from the browser\0"); w32(B.at + 3564, 1); advance(300); check("what it says is in the log, and no address is", "hello from the browser" in the_log() and "bbc" not in the_log() and "example" not in the_log())
-    press(10, 0); advance(100); check("leaving ends it", u32(B.at) == 0 and B.framework[-1] == "off" and not B.killed); B.gone.add(B.handle); advance(5000); check("without force", not B.killed)
-    press(10, 656); advance(100); check("another one gets another number", len(B.starts) == 2 and B.starts[1] > B.starts[0]); press(10, 0); advance(5000); check("one that does not end is ended", B.killed == 1)
-    press(10, 656); advance(300); B.gone.add(B.handle); advance(300); check("one that crashes is said, and the rest goes on", props["webState"] == -2 and "ended by itself" in the_log())
-    press(10, 656); advance(300); check("and can be started again", props["webState"] == 1)
-    Car.connect(); advance(1200); w32(B.at + B.STATE, 3); B.draw(656, 0); drawn.clear(); press(2, 1); check("CarPlay still opens over it", until(lambda: props.get("live") == 2, 6000), props)
-
-
-def nosite():
-    start(); place(4); press(10, 656); uc.mem_write(Browser.at + 20, b"a.org\0"); w32(Browser.at + 8, 1); advance(300)
-    check("the framework is in use: the browser is told, and may try without", (u32(Browser.at + 12), u32(Browser.at + 16)) == (1, 0))
-
-
 def other():
     start(); place(4); advance(300); Car.connect(); press(1, 1); press(2, 1); advance(3000)
     check("another DiPO.exe is not touched", now_is("car", "size", "live") == (-2, 0, 0) and not Car.written and not Car.says, (props, Car.written))
@@ -1199,5 +1134,5 @@ broken = [hex(a) for a, n in sizes.items() if bytes(uc.mem_read(a + n, 16)) != b
 check("no write behind a block of memory", not broken, broken)
 errors = [x for x in the_log().splitlines() if ("ERROR" in x or " there is no " in x) and "[layer] the unit's memory cannot be had" not in x]      # the stand-in has no PhysicalMemory.dll: the driver display (chosen) ends there
 if VERBOSE: print(the_log())
-check("no errors in the log but those expected", STORY in ("web", "hurt", "lag", "late", "slow", "race", "race2", "nolist", "broken", "silent", "busy", "nothing", "gone", "stale", "other", "closed", "refused") or not errors, errors)
+check("no errors in the log but those expected", STORY in ("hurt", "lag", "late", "slow", "race", "race2", "nolist", "broken", "silent", "busy", "nothing", "gone", "stale", "other", "closed", "refused") or not errors, errors)
 sys.exit(1 if fails else 0)

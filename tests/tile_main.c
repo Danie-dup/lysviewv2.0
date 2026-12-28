@@ -23,11 +23,11 @@ static void run(const char *text, int cp) { memset(name, 'x', sizeof name); mems
 
 static void without_the_car(void)
 {
-  run("", TILE_IPHONE); CHECK("an iPhone and no word from the car", IS("CarPlay - iPhone connected", ""));
-  run("", TILE_NO_IPHONE); CHECK("CarPlay without an iPhone", IS("CarPlay - Connect the iPhone", ""));
-  run("", TILE_NO_CARPLAY); CHECK("neither: the app's name", IS("Lysview", ""));
-  run("1 1 2 3", TILE_IPHONE); CHECK("too few numbers are no word", IS("CarPlay - iPhone connected", ""));
-  run("hello", TILE_IPHONE); CHECK("not numbers either", IS("CarPlay - iPhone connected", ""));
+  run("", TILE_IPHONE); CHECK("an iPhone and no word from the car", IS("CarPlay+ \xC2\xB7 iPhone connected", ""));
+  run("", TILE_NO_IPHONE); CHECK("CarPlay without an iPhone", IS("CarPlay+ \xC2\xB7 Connect the iPhone", ""));
+  run("", TILE_NO_CARPLAY); CHECK("neither: the app's name", IS("CarPlay+", ""));
+  run("1 1 2 3", TILE_IPHONE); CHECK("too few numbers are no word", IS("CarPlay+ \xC2\xB7 iPhone connected", ""));
+  run("hello", TILE_IPHONE); CHECK("not numbers either", IS("CarPlay+ \xC2\xB7 iPhone connected", ""));
 }
 
 static void how_the_car_stands(void)
@@ -35,22 +35,22 @@ static void how_the_car_stands(void)
   int now[14];
   memcpy(now, SHUT, sizeof now);
   make(1, now, 0, 0, 290); run(says, TILE_IPHONE);
-  CHECK("all shut, and how far it goes: the name, and the second line", IS("CarPlay - 290 km - All shut", "290 km to empty - All shut"));
+  CHECK("all shut, and how far it goes: the name, and the second line", IS("CarPlay+ \xC2\xB7 290 km \xC2\xB7 All shut", "290 km to empty \xC2\xB7 All shut"));
   make(1, now, 0, 1, 180); run(says, TILE_NO_CARPLAY);
-  CHECK("miles are miles", IS("Lysview - 180 mi - All shut", "180 mi to empty - All shut"));
+  CHECK("miles are miles", IS("CarPlay+ \xC2\xB7 180 mi \xC2\xB7 All shut", "180 mi to empty \xC2\xB7 All shut"));
   make(0, now, 0, 0, 290); run(says, TILE_IPHONE);
-  CHECK("before the car was learned: how far it goes, but nothing of the doors", IS("CarPlay - 290 km", "290 km to empty"));
+  CHECK("before the car was learned: how far it goes, but nothing of the doors", IS("CarPlay+ \xC2\xB7 290 km", "290 km to empty"));
   make(1, now, 0, 0, 0); run(says, TILE_IPHONE);
-  CHECK("no range told: all shut alone", IS("CarPlay - All shut", "All shut"));
+  CHECK("no range told: all shut alone", IS("CarPlay+ \xC2\xB7 All shut", "All shut"));
 }
 
 static void warnings(void)
 {
   int now[14];
   memcpy(now, SHUT, sizeof now); now[0] = 2; make(1, now, 0, 0, 290); run(says, TILE_IPHONE);
-  CHECK("an open door: the name is the warning, and the second line the rest", IS("Open: driver door", "290 km to empty - iPhone connected"));
+  CHECK("an open door: the name is the warning, and the second line the rest", IS("Open: driver door", "290 km to empty \xC2\xB7 iPhone connected"));
   memcpy(now, SHUT, sizeof now); now[4] = 0; make(1, now, 0, 0, 290); run(says, TILE_NO_IPHONE);
-  CHECK("the boot", IS("Open: boot", "290 km to empty - Connect the iPhone"));
+  CHECK("the boot", IS("Open: boot", "290 km to empty \xC2\xB7 Connect the iPhone"));
   memcpy(now, SHUT, sizeof now); now[1] = 0; now[2] = 0; make(1, now, 0, 0, 0); run(says, TILE_NO_CARPLAY);
   CHECK("two doors", IS("Open: front passenger and behind driver", ""));
   memcpy(now, SHUT, sizeof now); now[0] = now[1] = now[3] = 0; make(1, now, 0, 0, 0); run(says, TILE_NO_CARPLAY);
@@ -62,7 +62,7 @@ static void warnings(void)
   memcpy(now, SHUT, sizeof now); now[0] = 0; now[7] = 0; now[12] = 1; make(1, now, 0, 0, 290); run(says, TILE_IPHONE);
   CHECK("a door before a window before a tyre", !strcmp(name, "Open: driver door"));
   memcpy(now, SHUT, sizeof now); make(1, now, 0, 0, 60); run(says, TILE_IPHONE);
-  CHECK("low fuel: under 80 km", !strcmp(name, "Low fuel") && !strcmp(second, "60 km to empty - iPhone connected"));
+  CHECK("low fuel: under 80 km", !strcmp(name, "Low fuel") && !strcmp(second, "60 km to empty \xC2\xB7 iPhone connected"));
   make(1, now, 0, 0, 80); run(says, TILE_IPHONE); CHECK("80 km is not low", strcmp(name, "Low fuel") != 0);
   make(1, now, 0, 1, 40); run(says, TILE_IPHONE); CHECK("under 50 miles is low", !strcmp(name, "Low fuel"));
   make(1, now, 0, 1, 60); run(says, TILE_IPHONE); CHECK("60 miles is not", strcmp(name, "Low fuel") != 0);

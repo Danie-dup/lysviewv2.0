@@ -1,4 +1,4 @@
-// Lysview - a button; strong: the one to press next.
+// CarPlay+ - a button; strong: the one to press next.
 import QtQuick 2.0
 import "Theme.js" as T
 

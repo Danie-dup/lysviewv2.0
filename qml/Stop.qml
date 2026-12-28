@@ -1,4 +1,4 @@
-// Lysview - one line of a Panel: a name and how it stands, below it or, `aside`, at the right. A dot is green when it is as it should be, amber
+// CarPlay+ - one line of a Panel: a name and how it stands, below it or, `aside`, at the right. A dot is green when it is as it should be, amber
 // when it is to be looked at. `action` puts a button at the right.
 import QtQuick 2.0
 

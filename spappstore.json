@@ -1,18 +1,18 @@
 {
   "format": 1,
-  "name": "Lysview for the IHU 3.0",
+  "name": "CarPlay+ for the IHU 3.0",
   "discoverable": false,
   "apps": [
     {
       "id": "0x4F4900B9",
-      "name": "Lysview",
-      "version": "0.1.0-beta",
-      "versionCode": 1,
-      "summary": "Fork of Lystic317's Lysview (lysviewv2.0) for the IHU 3.0: CarPlay in full view, with your own car on the home screen",
+      "name": "CarPlay+",
+      "version": "1.0.0",
+      "versionCode": 2,
+      "summary": "CarPlay in full view for the IHU 3.0, opening by itself, with the car's state on the home page. A fork of kaamo5's Lysview",
       "author": "kaamo5",
-      "url": "packages/0x4F4900B9-0.1.0-beta.zip",
-      "size": 626468,
-      "sha256": "b905033b7cd89d6a4071822f55ca2bcad9af084af693c5309317fa615b92ce9b",
+      "url": "packages/0x4F4900B9-1.0.0.zip",
+      "size": 471235,
+      "sha256": "08f896c864d1abdcb5d1f7a1318c744896fecb54ddb768549f5ae13b5cbdc675",
       "ihu": [
         "3.0"
       ]

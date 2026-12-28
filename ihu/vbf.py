@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""File-deployment VBFs. From SPAppstore, by aaayd: see LICENSE.md. Changed for Lysview: the name of this file.
+"""File-deployment VBFs. From SPAppstore, by aaayd: see LICENSE.md. Changed for CarPlay+: the name of this file.
 
 The app reaches a head unit as a "deployment" VBF: a VBF whose
 first block is a text descriptor listing files and where each one goes, and
@@ -239,7 +239,7 @@ def read_manifest(pkg):
 
 def cmd_pack(o):
     pid, name, icon, icon_ota = read_manifest(o.pkg)
-    tag = re.sub(r"[^A-Za-z0-9]", "", name)[:8] or "App"
+    tag = re.sub(r"[^A-Za-z0-9]", "", name.replace("+", "Plus"))[:16] or "App"
     keep = ("Keeps \\HDD3\\Qt\\0x%08X\\data in place." % pid).encode()
     app = []
     for root, dirs, fs in os.walk(o.pkg):

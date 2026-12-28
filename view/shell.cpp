@@ -6,7 +6,6 @@
  * Built with ihu/toolchain.py and no Qt headers, so the object that receives Qt signals has its
  * meta-object written out by hand below (what moc would generate for a class with six slots). */
 #include "view.h"
-#include "web.h"
 #include "tile_text.h"
 
 /* ---- meta-object of ViewShell ------------------------------------------------ */
@@ -98,7 +97,7 @@ static void describe(QIVIBuiltInSystemUI *ui, bool collapsed)
   if (collapsed) { tile_now(tile_name, tile_second); widen(name, tile_name); widen(second, tile_second); }
   else tile_name[0] = tile_second[0] = 0;
   put_text(&text[0], collapsed ? name : L"");
-  put_text(&text[1], L"");      /* run 6: with a second string the row was empty; it is what the voice says, perhaps */
+  put_text(&text[1], collapsed ? second : L"");
   put_text(&text[2], collapsed ? tile_picture : L"");
   register_app(ui, &text[0], &text[1], &text[2], 0, 0, 0, 0, 0);
   if (collapsed) LOG("[view] tile: name and picture given; name \"%s\", second line \"%s\"", tile_name, tile_second);
@@ -117,8 +116,6 @@ static bool tile_changed()
 static bool same(const char *a, const char *b) { while (*a && *a == *b) a++, b++; return *a == *b; }
 
 enum { SET_FROM = 20 };                                   /* the page's commands from here on are settings */
-enum { WEB_TOP = 100 };                                  /* where the page begins in the app: below qml/Browser.qml's address line */
-
 /* ---- the handshake --------------------------------------------------------------- */
 
 class ViewShell : public QObject {
@@ -187,7 +184,7 @@ public:
   {
     if (!a || !a[1] || !a[2]) return;
     int what = *(int *)a[1], v = *(int *)a[2];
-    if (what < WEB_CHAR) LOG("[view] button %d, %d", what, v);      /* not what is typed */
+    LOG("[view] button %d, %d", what, v);
     if (what >= SET_FROM && what < SET_FROM + SETTINGS) {
       settings_set(what - SET_FROM, v);
       if (what - SET_FROM <= SET_RATE) carplay_resize();      /* the next connection of the iPhone is told */
@@ -196,13 +193,6 @@ public:
     else if (what == 2) carplay_show(v);
     else if (what == 3) carplay_press();
     else if (what == 8) car_normal();
-    else if (what >= WEB_OPEN) {
-      if (what == WEB_OPEN && v != 0) web_height = v;
-      if (what == WEB_HEIGHT) web_height = v;
-      web_command_in(what, what == WEB_OPEN && v ? 1 : v);
-      if (what == WEB_OPEN) { web_open = v != 0; web_command_in(WEB_HEIGHT, web_height); }
-      if (what == WEB_OPEN || what == WEB_HEIGHT) show();
-    }
   }
 
   /* the QML is there: show the window if the unit already gave the app its place */
@@ -249,11 +239,8 @@ public:
     bool full = last.layoutState == 4;
     carplay_full(full);
     shown = full && carplay_live == LIVE_YES ? carplay_w * 4096 + carplay_h : 0;
-    bool web = full && !shown && web_open && web_state >= WEB_LOADING;
-    web_shown = web;
-    if (shown) screen_place(carplay_x, carplay_y, carplay_w, carplay_h, 0);
-    else if (web) screen_place(last.x, last.y + WEB_TOP, WEB_W, web_height, 1);
-    else screen_place(0, 0, 0, 0, 0);
+    if (shown) screen_place(carplay_x, carplay_y, carplay_w, carplay_h);
+    else screen_place(0, 0, 0, 0);
     set("live", carplay_live); set("pictureHeight", shown ? carplay_h : 0);
     view->quickWindow()->update();
   }
@@ -281,15 +268,8 @@ private:
   {
     if (shown != (last.layoutState == 4 && carplay_live == LIVE_YES ? carplay_w * 4096 + carplay_h : 0)) show();
     if (shown && allowed && seen != video_pictures) { seen = video_pictures; view->quickWindow()->update(); }
-    web_beat();
-    if (web_shown != (web_open && last.layoutState == 4 && !shown && web_state >= WEB_LOADING)) show();
-    if (web_shown && allowed && web_seen != web_picture()) { web_seen = web_picture(); view->quickWindow()->update(); }
     if (beats++ % 20) return;
     display_poll();                                    /* the driver display follows the setting and CarPlay's picture */
-    set("webState", web_state); set("webProgress", web_progress()); set("webTyping", web_typing());
-    const u16 *url = 0, *title = 0;
-    unsigned text = web_text(&url, &title);
-    if (text != web_words && url) { web_words = text; set_text("webUrl", url); set_text("webTitle", title); }
     static int photo;
     if (photo != car_photo) { photo = car_photo; set("photo", 0); set("photo", 1); }      /* 0 first, so that it is read again */
     int chosen = 0;
@@ -324,9 +304,6 @@ private:
   int described;                                       /* the tile: 0 to be given, 1 name and picture, 2 empty */
   unsigned beats, seen;
   int shown;                                           /* the size of the picture that is on the screen, 0: none */
-  bool web_open = false, web_shown = false;            /* the browser's page is open; its picture is on the screen */
-  int web_height = 0;
-  unsigned web_seen = 0, web_words = 0;
   SystemUI_LayoutInfo last;
 };
 

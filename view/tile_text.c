@@ -48,7 +48,7 @@ static void add(char *out, const char *s)              /* at the end of out, as 
 static void join(char *out, const char *part)         /* the parts are told apart by a dot */
 {
   if (!part[0]) return;
-  if (out[0]) add(out, " - ");      /* plain ASCII: run 6 showed an empty row with a middle dot in it */
+  if (out[0]) add(out, " \xC2\xB7 ");
   add(out, part);
 }
 
@@ -81,7 +81,7 @@ void tile_text(char *name, char *second, const char *says, int carplay)
     join(second, empty); join(second, phone);
     return;
   }
-  join(name, carplay == TILE_NO_CARPLAY ? "Lysview" : "CarPlay");
+  join(name, "CarPlay+");
   if (reach[0] || c.known) { join(name, reach); if (c.known) join(name, "All shut"); }
   else join(name, phone);
   join(second, empty);                                 /* with neither, the name has said all there is */

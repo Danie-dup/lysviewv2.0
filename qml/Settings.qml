@@ -1,4 +1,4 @@
-// Lysview - the settings. Each is a bit of `chosen`, in the order of view/unit.h; view/settings.c keeps them. The driver display (the 7th)
+// CarPlay+ - the settings. Each is a bit of `chosen`, in the order of view/unit.h; view/settings.c keeps them. The driver display (the 7th)
 // has two bits: chosen >> 6 & 3 is 0: off, 1: probe, 2: on; the ones after it are one bit higher, see the third number of each row below.
 // Every row has one line of text, so that all fit: the page is 856 high.
 import QtQuick 2.0

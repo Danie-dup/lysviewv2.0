@@ -4,7 +4,7 @@
  * (the "ring"), from where the unit's player takes it, and hands touches on. The menu tells it with one call what is on the screen.
  * So nothing of that is done again here. This
  *   1. writes a larger picture size (the unit has 748 x 480) to where DiPO.exe takes it from when an iPhone connects,
- *   2. makes the menu's call "CarPlay is on the screen" while Lysview is in full view, so that the phone sends its picture,
+ *   2. makes the menu's call "CarPlay is on the screen" while CarPlay+ is in full view, so that the phone sends its picture,
  *   3. reads along in the ring into a queue of our own, from which the pictures go to a decoder of our own (video.c) as it has room, and keeps
  *      large ones from the unit's player, and
  *   4. tells DiPO.exe where the picture is, and which finger is meant for it.
