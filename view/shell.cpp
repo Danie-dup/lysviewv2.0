@@ -7,6 +7,7 @@
  * meta-object written out by hand below (what moc would generate for a class with six slots). */
 #include "view.h"
 #include "web.h"
+#include "tile_text.h"
 
 /* ---- meta-object of ViewShell ------------------------------------------------ */
 
@@ -59,22 +60,58 @@ static QMetaObject shell_meta = { { 0 /* QObject's, set at start */, &shell_stri
  * registers: a name and a picture (QIVIBuiltInSystemUI::registerAppDescriptions). The manifest's icons are for the
  * menu. The unit draws the last description over the open app too, so there it has to be empty. (As in sls13n's
  * sensus-capture, MIT licence, whose tile shows both on a car.)
- * The three strings are passed as addresses, and the function called destroys them. Each text has room for 63 bytes. */
+ * The three strings are passed as addresses, and the function called destroys them. Each text has room for 63 bytes.
+ * The name says something useful on its own (tile_text.c: a warning of the car, or CarPlay and how the car stands). What the second string is
+ * is not known: the first of the two is called "spoken" in the call, and the radio's tile has two lines ("JACRANDA", "Your No.1 Feel Good Station").
+ * So it gets a second line, which the log says was given, and the name does not depend on it. */
 typedef void (*register_fn)(void *ui, void *name, void *spoken, void *picture, int slider, unsigned, unsigned, unsigned, int);
 static register_fn register_app;
 static wchar_t tile_picture[320];
 
 static void put_text(void *at, const wchar_t *s) { new (at) QString(QString::fromWCharArray((const ushort_t *)s, (int)ihu_wcslen(s))); }
 
+enum { TILE_AGAIN_MS = 5000 };                          /* the tile's words are looked at again no sooner than this after they were given */
+static char tile_name[TILE_TEXT], tile_second[TILE_TEXT];      /* what was last given, UTF-8 */
+static unsigned tile_at;                               /* when */
+
+static void tile_now(char *name, char *second)
+{
+  tile_text(name, second, car_says, carplay_link == LINK_PHONE ? TILE_IPHONE : carplay_link == LINK_READY ? TILE_NO_IPHONE : TILE_NO_CARPLAY);
+}
+
+static void widen(wchar_t *to, const char *utf8)       /* only one- and two-byte characters are in tile_text.c's words */
+{
+  int o = 0;
+  for (const u8 *p = (const u8 *)utf8; *p && o < TILE_TEXT - 1; p++) {
+    if ((*p & 0xE0) == 0xC0 && p[1]) { to[o++] = (wchar_t)((p[0] & 0x1F) << 6 | (p[1] & 0x3F)); p++; }
+    else to[o++] = *p;
+  }
+  to[o] = 0;
+}
+
 static void describe(QIVIBuiltInSystemUI *ui, bool collapsed)
 {
   void *text[3];
+  wchar_t name[TILE_TEXT], second[TILE_TEXT];
   if (!register_app) return;
-  put_text(&text[0], collapsed ? L"Lysview" : L"");
-  put_text(&text[1], L"");
+  tile_at = GetTickCount();
+  if (collapsed) { tile_now(tile_name, tile_second); widen(name, tile_name); widen(second, tile_second); }
+  else tile_name[0] = tile_second[0] = 0;
+  put_text(&text[0], collapsed ? name : L"");
+  put_text(&text[1], collapsed ? second : L"");
   put_text(&text[2], collapsed ? tile_picture : L"");
   register_app(ui, &text[0], &text[1], &text[2], 0, 0, 0, 0, 0);
-  LOG("[view] tile: %s", collapsed ? "name and picture given" : "cleared, the app is open");
+  if (collapsed) LOG("[view] tile: name and picture given; name \"%s\", second line \"%s\"", tile_name, tile_second);
+  else LOG("[view] tile: cleared, the app is open");
+}
+
+/* the words of the tile are different from what was given, and it was given a while ago */
+static bool tile_changed()
+{
+  char name[TILE_TEXT], second[TILE_TEXT];
+  if (GetTickCount() - tile_at < TILE_AGAIN_MS) return false;
+  tile_now(name, second);
+  return !str_eq(name, tile_name) || !str_eq(second, tile_second);
 }
 
 static bool same(const char *a, const char *b) { while (*a && *a == *b) a++, b++; return *a == *b; }
@@ -277,6 +314,7 @@ private:
     set("chosen", chosen); set("rate", video_rate); set("took", video_took);
     set("car", carplay_link); set("size", carplay_size); set("live", carplay_live);
     if (beats % 100 == 1) { car_beat(); set_ascii("carSays", car_says); }      /* about once a second */
+    if (sysui && described == 1 && tile_changed()) describe(sysui, true);      /* the tile is collapsed: its words follow the car and the iPhone, not too often */
   }
 
   void watch()

@@ -15,7 +15,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
-STORIES = ["show", "small", "menu", "jam", "silent", "nothing", "gone", "stale", "other", "closed", "refused", "back", "busy", "chosen", "tile", "leave", "own", "faster", "clock", "swipes", "broken", "early", "again", "web", "nosite", "replug", "handed", "nolist"]
+STORIES = ["show", "small", "menu", "jam", "silent", "nothing", "gone", "stale", "other", "closed", "refused", "back", "busy", "chosen", "tile", "words", "leave", "own", "faster", "clock", "swipes", "broken", "early", "again", "web", "nosite", "replug", "handed", "nolist"]
 STORIES += [s + "@3.0" for s in STORIES] + ["soft@3.0", "hurt@3.0", "lag@3.0", "late@3.0", "slow", "slow@3.0", "race", "race@3.0", "race2@3.0", "quick", "quick@3.0", "steady@3.0"]              # the same with the other known unit, and its own: no decoder library
 if len(sys.argv) < 2 or sys.argv[1] not in STORIES:
     with ThreadPoolExecutor(min(len(STORIES), os.cpu_count() or 1)) as pool:       # each story is a program of its own
@@ -410,7 +410,7 @@ def on_call(_uc, at, _size, _):
     elif n.startswith("?exec@"): return pause("exec", NEVER)
     elif n == "?getWidgetAttribute@QIVIBuiltInSystemUI@@QBA?AUSystemUI_LayoutInfo@@XZ": w32(arg(1), *layout); r = arg(1)
     elif n.startswith("?requestGetStartUp"): w32(arg(1), 0, 0, 0, 0); r = arg(1)
-    elif n.startswith("?registerApp"): tiles.append(wstr(u32(arg(1))))
+    elif n.startswith("?registerApp"): tiles.append((wstr(u32(arg(1))), wstr(u32(arg(2)))))      # name and second line
     elif n.startswith("??0"): r = arg(0)
     # OpenGL ES
     elif n in ("glTexImage2D", "glTexSubImage2D") and arg(8) and (arg(3) if n == "glTexImage2D" else arg(4)) * {0x1909: 1, 0x190A: 2}.get(arg(6), 4) % 4: raise AssertionError("OpenGL steps whole words from row to row")
@@ -1044,6 +1044,20 @@ def tile():
     check("and turned on again, it is shown in the tile once it is asked for", props["live"] == 2 and drawn["cut"] is not None, (props, drawn))
     place(2); advance(1500)
     check("a tile that is closed ends it", Car.says == [3, Car.OTHER, 3, Car.OTHER] and not Car.stream, Car.says)
+
+
+def words():
+    start(); place(4); advance(900)
+    check("the program of the car's CarPlay is there, and no iPhone", now_is("car") == (1,), props)
+    place(2); advance(500)
+    check("the collapsed tile says that CarPlay waits for an iPhone, in its name", tiles and tiles[-1][0] == "CarPlay \u00b7 Connect the iPhone" and tiles[-1][1] == "", tiles)
+    n = len(tiles); Car.connect(); advance(8000)
+    check("the iPhone comes: the name follows, once, a few seconds later and not at every look", len(tiles) == n + 1 and tiles[-1][0] == "CarPlay \u00b7 iPhone connected", tiles[n:])
+    advance(8000); check("and nothing is registered again while nothing changes", len(tiles) == n + 1, tiles[n:])
+    place(3); advance(300); check("with the app open the tile is empty", tiles[-1] == ("", ""), tiles[-1])
+    place(2); advance(300); check("and given again after a change of the widget's state", tiles[-1][0] == "CarPlay \u00b7 iPhone connected", tiles[-1])
+    check("the log says what was given", 'name "CarPlay \xc2\xb7 iPhone connected", second line ""' in the_log(), the_log()[-400:])
+    check("never more than 63 characters", all(len(a) < 64 and len(b) < 64 for a, b in tiles), tiles)
 
 
 def leave():
