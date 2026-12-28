@@ -195,7 +195,7 @@ place(3); tell(live=0, size=2); tell(chosen=0b01100); commands.clear(); place(4)
 tell(chosen=0b01100 | AUTO); did("turning it on, with the iPhone there in full view, opens it", (2, 1))
 tell(live=0, size=2, chosen=0b01100); commands.clear()
 
-# ---- the medium tile on the home screen (state 3): x 8, y 320, 748 x 576, the unit's banner covers what is above y 499 ----
+# ---- the medium tile on the home screen (state 3): x 8, y 320, 748 x 576, all of it the app's (run 7) ----
 reach = "1 1 1 1 1 1 1 1 1 1 1 1 0 0 0 0 1 1 1 1 1 1 1 1 1 1 0 0 0 0 0 0 0 85 45 0 290 0"
 text_of = lambda name: part(name).property("text")
 place(3); tell(car=2, carSays=reach); look("medium tile")
@@ -205,7 +205,7 @@ check("how the car stands, and the iPhone", text_of("tileCarState") == "All shut
 check("and the car's picture", part("tileCar").isVisible())
 check("one button, which says what it opens", part("open").isVisible() and part("open").property("label") == "Open CarPlay")
 box_ = part("box"); button = part("open").mapRectToScene(part("open").boundingRect()); area = box_.mapRectToScene(box_.boundingRect())
-check("the whole tile is below the unit's banner (freeY 499) and inside the place", area.top() == 499 and area.bottom() <= 896 and area.contains(button), (area, button))
+check("the whole medium tile is the app's, from its top (y 320), and inside the place", area.top() == 320 and area.bottom() <= 896 and area.contains(button), (area, button))
 full.clear(); commands.clear(); tap("open"); check("the button asks the unit for full view", full == [1] and not commands, (full, commands)); full.clear()
 tell(carSays=reach.replace("1 1 1", "1 1 2", 1)); look("medium tile, a door open"); check("an open door is named", text_of("tileCarState") == "Open: driver", text_of("tileCarState"))
 tell(car=1); look("medium tile, no iPhone"); check("no iPhone is said", text_of("tilePhoneState") == "Connect the iPhone")
