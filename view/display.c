@@ -203,6 +203,17 @@ static int card_fetch(void)                            /* 1: a new card, 0: as i
   return 1;
 }
 
+/* the first seconds of DIM_ON: eight bars in bright colours, with a white frame, over the whole layer. Unmistakable behind the wheel, whatever
+ * CarPlay shows: run 4 drew the card and nothing was seen. */
+static u32 pattern_until;
+static void pattern(const plane *p)
+{
+  static const u32 bar[8] = { 0xFFFFFFFFu, 0xFFFFFF00u, 0xFF00FFFFu, 0xFF00FF00u, 0xFFFF00FFu, 0xFFFF0000u, 0xFF0000FFu, 0xFF202020u };
+  for (int j = 0; j < p->h; j++)
+    for (int i = 0; i < p->w; i++)
+      ready[j * p->w + i] = i < 8 || j < 8 || i >= p->w - 8 || j >= p->h - 8 ? 0xFFFFFFFFu : bar[i * 8 / p->w];
+}
+
 static int make_ready(const plane *p)
 {
   u32 dots = (u32)p->w * (u32)p->h;
@@ -213,8 +224,19 @@ static int make_ready(const plane *p)
   }
   dim_rect to = card_fit(card_dim.w, card_dim.h, p->w, p->h, chip->top_div);
   card_src s = { card_cur, card_cur + card_dim.w * card_dim.h, card_cur + card_dim.w * card_dim.h + card_dim.w / 2 * (card_dim.h / 2), card_dim.w, card_dim.w / 2, card_dim.w, card_dim.h };
-  card_render(ready, p->w, p->h, &to, &s);
+  if (pattern_until && (int)(pattern_until - GetTickCount()) > 0) pattern(p);
+  else card_render(ready, p->w, p->h, &to, &s);
   return 1;
+}
+
+/* whether what was written is there, and stays there: the middle dot of a layer's picture, against ours */
+static u32 checks, same, over;
+static void check_back(const plane *p, const u8 *va, const char *when)
+{
+  if (!va || !ready || p->kind != ARGB8888) return;
+  u32 off = p->start + (u32)(p->h / 2) * p->stride + (u32)(p->w / 2) * 4, want = ready[(p->h / 2) * p->w + p->w / 2], got = *(volatile const u32 *)(va + off);
+  checks++; if (got == want) same++; else over++;
+  if (checks <= 6 || checks % 50 == 0) LOG("[dim] %s: plane %d middle %x, ours %x, on show %d, DSSR %x; %u of %u as ours", when, p->n, got, want, p->shown, REG(chip->group_off[p->out] + 8), same, checks);
 }
 
 static void go_over(const plane *p, u8 *to)
@@ -417,6 +439,7 @@ static void draw_loop(int *end)
   int have_card = 0;
   ready_plane = -1;
   card_dim.w = 0;
+  pattern_until = began + 6000; checks = same = over = 0;
   if (!chip->zephyre) {                                /* the unit's own driver must say the same of its picture memory as the table does, or nothing is drawn */
     u32 base = 0, size = 0;
     if (!driver_window(&base, &size)) { *end = DISPLAY_NONE; return; }
@@ -439,6 +462,7 @@ static void draw_loop(int *end)
       if (got < 0 && (buffers || aside.on)) put_back();
       if (got > 0) { number++; last = t; }
     }
+    if (pattern_until && (int)(pattern_until - t) <= 0) { pattern_until = 0; number++; LOG("[dim] the bars are over: the card from now on"); }      /* drawn again, as the card */
     if (!have_card) { Sleep(50); continue; }
     for (int i = 0; i < n; i++) {
       if (p[i].middle || !p[i].kind || (p[i].hidden && aside_never)) continue;      /* a hidden one painted over would show the car's own map at every change */
@@ -468,7 +492,11 @@ static void draw_loop(int *end)
       u32 now = p[i].at + (u32)p[i].shown;
       int flipped = before[i] != now;
       if (flipped) { before[i] = now; changed++; }
-      if (!flipped && buffer[b].stamp == number) continue;
+      if (!flipped && buffer[b].stamp == number) {
+        static u32 looked;
+        if (t - looked >= 1000) { looked = t; check_back(&p[i], buffer[p[i].shown && c >= 0 ? c : b].va, "a second later"); }
+        continue;
+      }
       u32 s = GetTickCount();
       if (ready_plane != i || ready_number != number) {
         ready_plane = -1;
@@ -478,13 +506,14 @@ static void draw_loop(int *end)
       int other = c >= 0 && p[i].shown;                /* the one on show first */
       go_over(&p[i], buffer[other ? c : b].va);
       if (c >= 0) go_over(&p[i], buffer[other ? b : c].va);
+      check_back(&p[i], buffer[other ? c : b].va, "written");
       buffer[b].stamp = number;
       drawn++; cost = GetTickCount() - s; spent += cost;      /* never more than half of the time: the middle screen comes first */
     }
     Sleep(10);
   }
   put_back();
-  LOG("[dim] over: drawn %u times in %u ms, the car's own picture changed %u times in %u ms", drawn, spent, changed, GetTickCount() - began);
+  LOG("[dim] over: drawn %u times in %u ms, the car's own picture changed %u times in %u ms; looked back %u times, ours %u, another %u", drawn, spent, changed, GetTickCount() - began, checks, same, over);
 }
 
 /* ---- DIM_PROBE: reads only ---- */
