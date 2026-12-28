@@ -39,6 +39,7 @@ typedef struct { int x, y, w, h; } dim_rect;
 enum { CARD_PICTURE_W = 748, CARD_PICTURE_H = 856 };
 dim_rect card_crop(int picture_w, int picture_h);      /* the card's place in a picture of this size, whole dots of colour; w 0: there is none */
 dim_rect card_fit(int w, int h, int plane_w, int plane_h, int top_div);      /* where it goes in a layer: dot for dot if it fits, else smaller, centred, the aspect kept */
+dim_rect card_visible(int plane_w, int plane_h);       /* the part of a layer that the driver display shows */
 typedef struct { const u8 *y, *u, *v; int y_row, uv_row, w, h; } card_src;      /* the card's pieces: 4:2:0, u and v half as wide and high */
 void card_render(u32 *out, int plane_w, int plane_h, const dim_rect *to, const card_src *s);      /* ARGB8888, the rest black */
 u32 colour(int kind, int r, int g, int b);

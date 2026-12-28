@@ -79,7 +79,16 @@ int plane_accept(const plane_geo *g, int out_class, int out_w, int out_h, u32 lo
 /* What goes to the driver display: the map of the 748 x 856 picture as wide as it is, 4:3 like the driver display (640 x 480), from below the top
  * edge to above the dock (photo of run 7: the dock is the lowest 90 rows). Scaled down to fill the display, like the bars at the start.
  * SHORTCUT: one place for every map app; a row for each if they differ. */
-static const dim_rect CARD = { 0, 40, 748, 560 };
+static const dim_rect CARD = { 0, 40, 748, 588 };      /* 448:352, the shape of what can be seen of the layer (below) */
+
+/* What can be seen of a 640 x 480 layer between the gauges and below the top line of the driver display: measured by Zephyre195 on a photo of
+ * the test colours (12.3" display): 463 of the 640 dots at the narrowest place. Run 8 (3.0, the same display): a map that filled the layer was
+ * seen only in its middle. Other sizes: the same parts of them. */
+dim_rect card_visible(int plane_w, int plane_h)
+{
+  dim_rect r = { 96 * plane_w / 640, 16 * plane_h / 480, 448 * plane_w / 640, 352 * plane_h / 480 };
+  return r;
+}
 
 dim_rect card_crop(int picture_w, int picture_h)
 {

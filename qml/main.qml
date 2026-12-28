@@ -81,8 +81,9 @@ Item {
         id: box
         objectName: "box"
         visible: plane.safeWidth > 0
-        x: plane.safeX; y: plane.freeY
-        width: plane.safeWidth; height: plane.safeY + plane.safeHeight - plane.freeY
+        // in full view the unit's banner covers what is above freeY; the medium tile is the app's from its top (run 7: above freeY it stayed black)
+        x: plane.safeX; y: plane.full ? plane.freeY : plane.safeY
+        width: plane.safeWidth; height: plane.safeY + plane.safeHeight - y
         clip: true
         color: T.surface
 
@@ -94,27 +95,27 @@ Item {
                 anchors.fill: parent
                 visible: !plane.full
                 property bool phone: plane.car === 2
-                Image { objectName: "tileCar"; x: parent.width - width; y: 8; width: 420; height: 275; source: "car.png"; fillMode: Image.PreserveAspectFit; visible: tilePhoto.status !== Image.Ready }
+                Image { objectName: "tileCar"; x: parent.width - width - 8; y: 24; width: 470; height: 300; source: "car.png"; fillMode: Image.PreserveAspectFit; visible: tilePhoto.status !== Image.Ready }
                 Image {
                     id: tilePhoto
                     objectName: "tilePhoto"
-                    x: parent.width - width; y: 8; width: 420; height: 275; cache: false; sourceSize.width: 420
+                    x: parent.width - width - 8; y: 24; width: 470; height: 300; cache: false; sourceSize.width: 470
                     source: plane.photo ? "../../data/car.png" : ""
                     fillMode: Image.PreserveAspectFit; horizontalAlignment: Image.AlignRight
                 }
                 Text {
                     objectName: "tileReach"
-                    x: 36; y: 8; text: carPage.reach > 0 ? carPage.reach : "CarPlay+"; color: T.text
+                    x: 36; y: 36; text: carPage.reach > 0 ? carPage.reach : "CarPlay+"; color: T.text
                     font.pixelSize: carPage.reach > 999 ? 84 : carPage.reach > 0 ? 112 : 64; font.weight: Font.Light
                 }
-                Text { objectName: "tileUnit"; x: 36; y: 140; visible: carPage.reach > 0; text: carPage.far + " to empty"; color: T.text2; font.pixelSize: 30 }
+                Text { objectName: "tileUnit"; x: 36; y: 168; visible: carPage.reach > 0; text: carPage.far + " to empty"; color: T.text2; font.pixelSize: 30 }
                 Row {
-                    x: 36; y: 186; spacing: 12
+                    x: 36; y: 300; spacing: 12
                     Rectangle { width: 14; height: 14; radius: 7; visible: carPage.known; color: carPage.wrong ? T.warn : T.good; anchors.verticalCenter: parent.verticalCenter }
                     Text { objectName: "tileCarState"; width: Math.min(implicitWidth, 380); elide: Text.ElideRight; text: !carPage.there ? "No word from the car" : carPage.known ? (carPage.summary || "All shut") : "Doors and tyres"; color: carPage.wrong ? T.warn : T.text; font.pixelSize: 32 }
                 }
                 Row {
-                    x: 36; y: 228; spacing: 12
+                    x: 36; y: 346; spacing: 12
                     Rectangle { width: 14; height: 14; radius: 7; visible: plane.car === 2; color: T.good; anchors.verticalCenter: parent.verticalCenter }
                     Text {
                         objectName: "tilePhoneState"

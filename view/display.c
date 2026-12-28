@@ -222,7 +222,8 @@ static int make_ready(const plane *p)
     ready = ihu_alloc(dots * 4); ready_dots = ready ? dots : 0;
     if (!ready) return 0;
   }
-  dim_rect to = card_fit(card_dim.w, card_dim.h, p->w, p->h, chip->top_div);
+  dim_rect seen = card_visible(p->w, p->h), to = card_fit(card_dim.w, card_dim.h, seen.w, seen.h, 0);      /* into what can be seen; the rest black */
+  to.x += seen.x; to.y += seen.y;
   card_src s = { card_cur, card_cur + card_dim.w * card_dim.h, card_cur + card_dim.w * card_dim.h + card_dim.w / 2 * (card_dim.h / 2), card_dim.w, card_dim.w / 2, card_dim.w, card_dim.h };
   if (pattern_until && (int)(pattern_until - GetTickCount()) > 0) pattern(p);
   else card_render(ready, p->w, p->h, &to, &s);

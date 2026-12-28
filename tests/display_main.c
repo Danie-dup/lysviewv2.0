@@ -100,11 +100,11 @@ static void layers(void)
 static void card(void)
 {
   dim_rect c = card_crop(748, 856), f;
-  CHECK("the map in a 748 x 856 picture: 0, 40, 748 x 560, 4:3", c.x == 0 && c.y == 40 && c.w == 748 && c.h == 560 && c.w * 3 == c.h * 4 + 4);
+  CHECK("the map in a 748 x 856 picture: 0, 40, 748 x 588, the shape of what the display shows", c.x == 0 && c.y == 40 && c.w == 748 && c.h == 588);
   c = card_crop(1122, 1284);
-  CHECK("in the sharper picture it is 1.5 times as large, in whole pairs of dots", c.x == 0 && c.y == 60 && c.w == 1122 && c.h == 840 && !(c.w & 1) && !(c.h & 1));
+  CHECK("in the sharper picture it is 1.5 times as large, in whole pairs of dots", c.x == 0 && c.y == 60 && c.w == 1122 && c.h == 882 && !(c.w & 1) && !(c.h & 1));
   c = card_crop(748, 480);
-  CHECK("in the small picture it is cut to the picture's height", c.w == 748 && c.h == 314);
+  CHECK("in the small picture it is cut to the picture's height", c.w == 748 && c.h == 328);
   c = card_crop(0, 0);
   CHECK("no picture: no card", !c.w);
   c = card_crop(1, 1);
@@ -124,8 +124,10 @@ static void card(void)
   CHECK("a layer of nothing: nothing", !f.w);
   f = card_fit(374, 300, 640, 480, 12);
   CHECK("the card is always inside the layer", f.x >= 0 && f.y >= 0 && f.x + f.w <= 640 && f.y + f.h <= 480);
-  f = card_fit(748, 560, 640, 480, 0);
-  CHECK("the map fills the driver display, as the bars do (640 x 479)", f.w == 640 && f.h >= 478 && f.x == 0 && f.y <= 1);
+  dim_rect v = card_visible(640, 480);
+  CHECK("what the display shows of a 640 x 480 layer: 96, 16, 448 x 352", v.x == 96 && v.y == 16 && v.w == 448 && v.h == 352);
+  f = card_fit(748, 588, v.w, v.h, 0);
+  CHECK("the map fills what can be seen", f.w >= 446 && f.h >= 351 && f.x <= 1 && f.y <= 1);
 }
 
 static void render(void)
