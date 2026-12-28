@@ -5,6 +5,7 @@
  * The start-up is SPAppstore's, which runs on a car. */
 #include "view.h"
 #include "args.h"
+#include "graph30.h"
 
 void operator delete(void *) noexcept {}                 /* nothing here is ever freed */
 void operator delete(void *, unsigned int) noexcept {}
@@ -38,6 +39,7 @@ extern "C" int ihu_main(void)
   wsprintfW(path, L"%s\\main.qml", qdir);
 
   settings_load();
+  graph30_check();                                         /* a run that ended with the car's decoder's picture up left the display in its mode */
   carplay_start();                                         /* before Qt, which takes up to ten seconds while the unit starts: the iPhone may connect meanwhile */
 
   /* Qt objects live for the whole process: allocated generously, never freed */
@@ -60,8 +62,9 @@ extern "C" int ihu_main(void)
   shell_qml_loaded(shell);
   LOG("[view] entering the event loop");
   int rc = QGuiApplication::exec();
-  carplay_end();
+  carplay_end();                                           /* also lets go of the car's decoder */
   display_end();                                           /* what the driver display showed is put back */
+  graph30_end();                                           /* and the video plane, and the display's mode, are as they were */
   LOG("[view] exit %d", rc);
   Sleep(400);
   return rc;

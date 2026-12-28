@@ -701,8 +701,15 @@ void display_end(void)
 
 void display_poll(void)
 {
+  static int said;
   int want = DISPLAY_OFF;
-  if (carplay_live == LIVE_YES && carplay_w) want = setting[SET_DIM] == DIM_ON ? DISPLAY_DRAW : setting[SET_DIM] == DIM_PROBE ? DISPLAY_PROBE : DISPLAY_OFF;
+  if (carplay_live == LIVE_YES && carplay_w) {
+    want = setting[SET_DIM] == DIM_ON ? DISPLAY_DRAW : setting[SET_DIM] == DIM_PROBE ? DISPLAY_PROBE : DISPLAY_OFF;
+    if (want == DISPLAY_DRAW && carplay_plane) {       /* the car's decoder's picture is on the video plane: the card has no pixels here */
+      if (!said) { said = 1; LOG("[dim] the car's decoder is in use: no picture for the driver display"); }
+      want = DISPLAY_OFF;
+    }
+  } else said = 0;
   if (!want) { if (wanted || failed_mode) display_show(0); return; }
   if (want == failed_mode) return;
   if (wanted != want || !running) display_show(want);

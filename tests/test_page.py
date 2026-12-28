@@ -117,12 +117,16 @@ tell(car=2); look("ready"); check("ready", "iPhone connected" in detail("carplay
 tap("carplayTile"); did("one tap opens it", (2, 1))
 tell(live=1); look("asking"); check("while it asks, the home page is not shown, only that it opens", part("opening").isVisible() and not part("carplayTile").isVisible()); tap("openingStop"); did("and a tap stops it", (2, 0))
 tell(live=2, pictureHeight=856); look("live"); check("the page makes room", not part("carplayTile").isVisible() and not part("again").isVisible())
-tap("touch"); did("a finger on the picture is told at once", (3, 1))
+check("the picture of the processor is drawn over an opaque page", part("box").property("color").alpha() == 255)
+tell(under=1); look("live, the car's decoder"); check("the car's decoder's picture lies under the window: the page is see-through, and nothing of it is shown", part("box").property("color").alpha() == 0 and not part("homePage").isVisible() and not part("carplayTile").isVisible())
+tell(live=1); check("while it opens the page is not see-through: the first picture may not be there yet", part("box").property("color").alpha() == 255 and part("opening").isVisible()); tell(live=2)
+tap("touch"); did("a finger on the picture is told at once, also over the car's decoder's picture", (3, 1))
+tell(under=0)
 tell(size=1, pictureHeight=480); look("live, small"); check("a small picture says how it gets large", part("again").isVisible() and part("again").property("y") > 188 + 480)
 place(3); did("leaving full view ends it", (2, 0))
 tell(live=0, pictureHeight=0); place(4); look("small"); check("and the dashboard is there again, with what is left to do", part("carplayTile").isVisible() and "connect it again" in note(), note())
 tell(size=0); tap("carplayTile"); did("an iPhone that was there before: the size is set for the next time, and it opens", (1, 1), (2, 1))
-for live, says in ((-1, "not found"), (-2, "did not answer"), (-3, "sent no picture"), (-4, "no second video decoder")):
+for live, says in ((-1, "not found"), (-2, "did not answer"), (-3, "sent no picture"), (-4, "no second video decoder"), (-5, "own video decoder stopped")):
     tell(live=live); look("ended %d" % live)
     check("why it ended: " + says, says in note() and "try again" in detail("carplayTile"), note())
 tap("carplayTile"); commands.clear(); tell(live=0, car=2, size=2)
@@ -142,13 +146,19 @@ tell(carSays=""); commands.clear()
 # ---- the settings ----
 tell(chosen=0b01100); tap("settingsButton"); look("settings"); on = lambda: [part("setting%d" % i).property("on") for i in (0, 1, 2, 3, 4, 5, 7)]      # the driver display, 6, is not a switch
 check("the switches are as the program says", part("settingsPage").isVisible() and on() == [False, False, True, True, False, False, False], on())
+# the decoder: the car's own, or the processor; the 9th setting, in the bit above the driver display's two
+dim = lambda: [part(n).property("selected") for n in ("dimOff", "dimProbe", "dimOn")]
+decoder = lambda: [part(n).property("selected") for n in ("decoderCar", "decoderCpu")]
+check("the decoder row is there, and says the car's", part("decoderRow").isVisible() and decoder() == [True, False], decoder())
+tap("decoderCpu"); did("the processor asks for 1 of the 9th setting", (28, 1)); tap("decoderCar"); did("the car's asks for 0", (28, 0))
+tell(chosen=0b01100 | 1 << 9); look("settings, the processor decodes"); check("the processor is shown as chosen, and nothing else is disturbed", decoder() == [False, True] and on() == [False, False, True, True, False, False, False] and dim() == [True, False, False], (decoder(), on()))
+tell(chosen=0b01100 | 1 << 9 | 2 << 6 | 1 << 8); check("the decoder, the driver display and open CarPlay at once are three things", decoder() == [False, True] and dim() == [False, False, True] and on()[-1], (decoder(), dim(), on())); tell(chosen=0b01100)
 for i, to in enumerate((1, 1, 0, 0, 1, 1)): tap("setting%d" % i); did("switch %d asks for the other" % i, (20 + i, to))
 tap("setting7"); did("open CarPlay at once asks to be on", (27, 1))
 tell(chosen=0b110011); check("and follows", on() == [True, True, False, False, True, True, False], on())
 tell(chosen=0b110011 | 1 << 8); look("settings, all on"); check("the switch after the driver display is a bit above its two", on() == [True, True, False, False, True, True, True], on()); tap("setting7"); did("and asks to be off", (27, 0))
 check("before the first CarPlay there is nothing to tell", "15 seconds" in part("last").property("text")); tell(rate=195, took=28); look("settings, after CarPlay"); check("then it says how it went", "19.5 pictures a second" in part("last").property("text") and "28 ms" in part("last").property("text"))
 # the driver display: off, probe, on; the third value is two bits of `chosen` (view/settings.c SET_DIM)
-dim = lambda: [part(n).property("selected") for n in ("dimOff", "dimProbe", "dimOn")]
 check("the driver display row is there, and says off", part("dim").isVisible() and dim() == [True, False, False], dim())
 for n, (name, value) in enumerate((("dimProbe", 1), ("dimOn", 2), ("dimOff", 0))): tap(name); did("the driver display: %s asks for %d" % (name, value), (26, value))
 tell(chosen=0b01100 | 1 << 6); check("probe is shown as chosen", dim() == [False, True, False], dim())

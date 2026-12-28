@@ -19,6 +19,7 @@ Item {
     property int size: 0                          // 0: the car's own, 1: full once the iPhone is unplugged, 2: full
     property int live: 0                          // 0: no, 1: the iPhone is asked, 2: its picture is there, below 0: why it ended
     property int pictureHeight: 0                 // of the iPhone's picture while it is on the screen
+    property int under: 0                         // 1: the picture is the car's own decoder's, on the video plane under this page: the page is see-through where it shows
     signal fullScreenAsked()
     signal command(int what, int value)           // 1: the full size, from the iPhone's next connection on; 2: show CarPlay, 0 ends it; 3: a finger comes down on it; 8: everything in the car is shut now; from 20 on: a setting
     property int chosen: 0                        // the settings, a bit for each: see Settings.qml
@@ -62,7 +63,7 @@ Item {
         liveWas = live
     }
 
-    property string why: live === -1 ? "The car's CarPlay picture was not found." : live === -2 ? "The car's CarPlay program did not answer."
+    property string why: live === -5 ? "The car's own video decoder stopped. Choose the processor in the settings." : live === -1 ? "The car's CarPlay picture was not found." : live === -2 ? "The car's CarPlay program did not answer."
                        : live === -3 ? "The iPhone sent no picture." : live === -4 ? "The car has no second video decoder." : ""
     property string carplay: {
         if (car === -2) return "This car has another CarPlay program."
@@ -84,7 +85,7 @@ Item {
         x: plane.safeX; y: plane.freeY
         width: plane.safeWidth; height: plane.safeY + plane.safeHeight - plane.freeY
         clip: true
-        color: T.surface
+        color: plane.showing && plane.under ? "transparent" : T.surface        // the car's decoder's picture is under the window: the page lets it be seen
 
         Item {
             anchors.fill: parent

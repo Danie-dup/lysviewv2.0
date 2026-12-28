@@ -239,8 +239,9 @@ public:
     bool full = last.layoutState == 4;
     carplay_full(full);
     shown = full && carplay_live == LIVE_YES ? carplay_w * 4096 + carplay_h : 0;
-    if (shown) screen_place(carplay_x, carplay_y, carplay_w, carplay_h);
+    if (shown && !carplay_plane) screen_place(carplay_x, carplay_y, carplay_w, carplay_h);      /* with the car's decoder the picture is on the video plane, and nothing is drawn */
     else screen_place(0, 0, 0, 0);
+    set("under", carplay_plane);                       /* before `live`: the page is see-through only for a picture that lies under it */
     set("live", carplay_live); set("pictureHeight", shown ? carplay_h : 0);
     view->quickWindow()->update();
   }
@@ -267,7 +268,7 @@ private:
   void onBeat()
   {
     if (shown != (last.layoutState == 4 && carplay_live == LIVE_YES ? carplay_w * 4096 + carplay_h : 0)) show();
-    if (shown && allowed && seen != video_pictures) { seen = video_pictures; view->quickWindow()->update(); }
+    if (shown && allowed && !carplay_plane && seen != video_pictures) { seen = video_pictures; view->quickWindow()->update(); }
     if (beats++ % 20) return;
     display_poll();                                    /* the driver display follows the setting and CarPlay's picture */
     static int photo;
@@ -275,7 +276,7 @@ private:
     int chosen = 0;
     for (int i = 0; i < SETTINGS; i++) chosen |= setting[i] << (i > SET_DIM ? i + 1 : i);      /* the driver display has two bits: the ones after it begin one higher */
     set("chosen", chosen); set("rate", video_rate); set("took", video_took);
-    set("car", carplay_link); set("size", carplay_size); set("live", carplay_live);
+    set("car", carplay_link); set("size", carplay_size); set("under", carplay_plane); set("live", carplay_live);
     if (beats % 100 == 1) { car_beat(); set_ascii("carSays", car_says); }      /* about once a second */
     if (sysui && described == 1 && tile_changed()) describe(sysui, true);      /* the tile is collapsed: its words follow the car and the iPhone, not too often */
   }

@@ -223,7 +223,7 @@ void screen_draw(void)
   unsigned char on[5];
   static video_picture p;
   timing = 0;
-  if (state < 0 || w <= 0 || h <= 0) return;
+  if (state < 0 || w <= 0 || h <= 0 || carplay_plane) return;      /* the car's own decoder shows its picture on the video plane under the window: nothing is drawn over it */
   if (!video_take(&p)) return;
   u32 t = GetTickCount();
 
