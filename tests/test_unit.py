@@ -22,6 +22,8 @@ PLANE_STORIES = ["plane", "covered", "coveredlong", "notjoined", "nokey", "openi
 STORIES += [s + "@3.0" for s in PLANE_STORIES]              # the same with the other known unit, and its own: no decoder library
 SECOND_STORIES = ["second", "secondbad"]                     # CarPlay+ 1.3.0's second screen (view/second30.c): IHU 3.0 only
 STORIES += [s + "@3.0" for s in SECOND_STORIES]
+OWN_STORIES = ["ownpicture", "ownguard", "ownprocessor"]      # stage 3: the iPhone's own picture decoded by video.c while the car's decoder shows the main one (the driver display has a chip, and DiPO.exe has a fake DipoClient.dll)
+STORIES += [s + "@3.0" for s in OWN_STORIES]
 if len(sys.argv) < 2 or sys.argv[1] not in STORIES:
     with ThreadPoolExecutor(min(len(STORIES), os.cpu_count() or 1)) as pool:       # each story is a program of its own
         done = list(pool.map(lambda s: subprocess.run([sys.executable, __file__, s] + sys.argv[1:], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT), STORIES))
@@ -33,8 +35,8 @@ from unicorn.arm_const import *  # noqa: E402, F403
 
 (STORY, _, MODEL), VERBOSE = sys.argv[1].partition("@"), "-v" in sys.argv
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PLANE = STORY in PLANE_STORIES
-DIM_STORIES = ("planedim", "planeprobe", "planeguide", "planeidle", "planesum")      # the driver display has the unit's memory and a chip (Phys)
+PLANE = STORY in PLANE_STORIES or STORY in OWN_STORIES
+DIM_STORIES = ("planedim", "planeprobe", "planeguide", "planeidle", "planesum") + tuple(OWN_STORIES)      # the driver display has the unit's memory and a chip (Phys)
 PKG = os.path.join(ROOT, "build", "fake30" if PLANE else "", "pkg")
 UNIT = os.path.join(ROOT, "build", "test", sys.argv[1])
 HOME = "\\HDD3\\Qt\\0x000000B9\\"
@@ -461,8 +463,8 @@ class GPU:
         if (b != a + 1 or GPU.of.get(a) is None or GPU.of[a] != GPU.of.get(b)): GPU.wrong.append(("of two pictures", a, b))
 
 
-REAL, shown = STORY in ("soft", "hurt", "lag", "notjoined", "planecpu"), []         # a real video, decoded by the program itself
-if REAL:
+REAL, shown = STORY in ("soft", "hurt", "lag", "notjoined", "planecpu", "ownguard", "ownprocessor"), []         # a real video, decoded by the program itself
+if REAL or STORY in OWN_STORIES:
     DATA = os.path.join(ROOT, "tests", "data")
     WANT = open(os.path.join(DATA, "phone.md5")).read().split()
     UNITS, VIDEO = [u for u in re.split(rb"\x00?\x00\x00\x01", open(os.path.join(DATA, "phone.h264"), "rb").read()) if u], [[]]
@@ -473,7 +475,7 @@ if REAL:
 
 
 class Car:
-    LOW, HIGH, ID, RING = 0x10000, (0x400000 if STORY in ("second", "secondbad") else 0x300000), 0x102, 0x70800
+    LOW, HIGH, ID, RING = 0x10000, (0x400000 if STORY in ("second", "secondbad") or STORY in OWN_STORIES else 0x300000), 0x102, 0x70800
     CLIENT, SCREEN, INPUT, THREAD, LIST, TOLD = 0x200000, 0x201000, 0x202000, 0x203000, 0x204000, 0x205000
     # what differs between a 3.0 and a 3.2: two globals, two places in the client, and the number for "something else is on the screen"
     STATUS, GLOBALS, AT_TOLD, AT_SETTINGS, OTHER = (0xBBA60, 0xC9150, 0x24, 0x34, 4) if MODEL else (0xC2ADC, 0xD038C, 0x2C, 0x3C, 6)
@@ -890,7 +892,7 @@ def start(before=lambda: None):
     for old in ("SD2#APL#DiPO.exe", "programs.txt", "copy-0001.log"): put(HOME + "data\\out\\" + old, b"old")
     layout = (8, 320, 748, 576, 8, 499, 3)
     cmd = alloc(256); wput(cmd, '0x00000004 0x000000B9 "" "" 0:3:1:0:0x0a:2')
-    if MODEL and STORY in ("soft", "hurt", "lag", "planecpu"): put(HOME + "data\\settings", b"001100011")      # the decoder: the processor's; else the car's would be asked for, which these stories do not have
+    if MODEL and STORY in ("soft", "hurt", "lag", "planecpu", "ownprocessor"): put(HOME + "data\\settings", b"001100011")      # the decoder: the processor's; else the car's would be asked for, which these stories do not have
     Car.begin(); before()
     gui = Thread(base + entry, (1, 0, cmd), "first thread")
     check(EXE + " starts", run(gui) == "exec")
@@ -1547,11 +1549,137 @@ def secondbad():
     check("the three sites keep their original words: the driver display's own 1.2.2 behaviour is not touched by this", second_words() == (0xEB00416F, 0xE1A04005, 0x1A000035), second_words())
 
 
+# ---- CarPlay+ 1.3.0, stage 3: the iPhone's own picture, decoded by video.c (the processor's decoder, idle while the car's own shows the main picture) and drawn whole into
+# the driver display's layer. The stand-in does not run the reader that is copied into DiPO.exe, so these stories play it: they write what it writes (the records {length,
+# kind} and the data, behind `put`; second30.h's struct) into the block that second30.c put into DiPO.exe, a picture every 33 ms. What is real is everything else: the
+# ring's reading, avcC into start codes, video.c's decoding (FFmpeg, in this emulator), and display.c drawing into the chip's layer. ----
+OWN_AT = {"ring": 112, "on": 116, "asked": 128, "came": 136, "ended": 140, "put": 896}      # second30.h's struct: offsets in the block (checked by a compiler for the unit in this session; magic and `on` are checked below)
+
+
+def own_send(kind, payload):
+    """one record into the ring, as second30_in.c's reader writes it"""
+    at, size = Car.SECOND_AT, 384 << 10
+    ring, put = Car.get(at + OWN_AT["ring"]), Car.get(at + OWN_AT["put"])
+    rec = struct.pack("<II", len(payload), kind) + payload + b"\0" * (-len(payload) % 4)
+    k = put & (size - 1); first = min(len(rec), size - k)
+    Car.mem[ring + k:ring + k + first] = rec[:first]; Car.mem[ring:ring + len(rec) - first] = rec[first:]
+    Car.put(at + OWN_AT["put"], put + len(rec))
+
+
+def own_open():
+    Car.put(Car.SECOND_AT + OWN_AT["asked"], 1); Car.put(Car.SECOND_AT + OWN_AT["came"], 1)
+
+
+def own_clip(path):
+    """the pictures of a clip, one list of units for each, and the settings as the iPhone sends them (avcC)"""
+    units = [u for u in re.split(rb"\x00?\x00\x00\x01", open(os.path.join(ROOT, "tests", "data", path), "rb").read()) if u]
+    groups = [[]]
+    for u in units:
+        groups[-1].append(u)
+        if u[0] & 31 in (1, 5): groups.append([])
+    groups.pop()
+    sps = next(u for u in units if u[0] & 31 == 7); pps = next(u for u in units if u[0] & 31 == 8)
+    avcc = bytes([1, sps[1], sps[2], sps[3], 0xFF, 0xE1]) + struct.pack(">H", len(sps)) + sps + b"\1" + struct.pack(">H", len(pps)) + pps
+    return avcc, [b"".join(struct.pack(">I", len(u)) + u for u in g if u[0] & 31 not in (7, 8)) for g in groups]      # each unit with its length in front
+
+
+def own_play(clip, again=False):
+    """the settings, then a picture every 33 ms; again: round and round, until the story ends"""
+    avcc, pictures = clip
+    own_send(1, avcc)
+    n = [0]
+
+    def one():
+        if n[0] >= len(pictures) and not again: return
+        own_send(0, pictures[n[0] % len(pictures)]); n[0] += 1
+        soon_done.append((now + 33, one))
+    soon_done.append((now + 33, one))
+
+
+def rgb(v): return (v >> 16 & 255, v >> 8 & 255, v & 255)
+def near(v, want, by=70): return all(abs(a - b) <= by for a, b in zip(rgb(v), want))
+LEFT, TOP, SEEN_W, SEEN_H = 96, 16, 448, 352                  # card_visible(640, 480): the part of the driver display's layer that is seen
+
+
+def own_ready(extra=lambda: None):
+    """the unit with CarPlay on the car's decoder, the driver display drawing, and the second screen in place; the log says so"""
+    Phys.setup(); connected(); dipoclient_setup(); press(26, 2); live(); advance(1000); extra()
+    check("the second screen is in place, its magic is in the block, and the three hooks are switched on (`on` was never written before)", until(lambda: "[second] in place" in the_log(), 3000) and Car.get(Car.SECOND_AT) == 0x53324330 and Car.get(Car.SECOND_AT + OWN_AT["on"]) == 1, (re.findall(r".*\[second\].*", the_log()), hex(Car.get(Car.SECOND_AT))))
+    check("the main picture is on the car's decoder: the processor's decoder is idle", len(Plane.opened) == 1 and "[video]" not in the_log(), (Plane.opened, re.findall(r".*\[video\].*", the_log())))
+
+
+def ownpicture():
+    """the main picture is on the car's decoder; the iPhone's own picture (748 x 856, then 448 x 352) is decoded by the processor's decoder and drawn into the driver display's
+    layer: scaled to fit the first time, dot for dot the second; the bars come first, and what was drawn before it is not what is there"""
+    own_ready()
+    layer = lambda: u32(Phys.DU + 0x120)
+    own_open(); own_play(own_clip("phone.h264")); advance(1200)
+    log = the_log()
+    check("the log says that it decodes the iPhone's own picture, with its size", re.search(r"\[second\] decoding the iPhone's own picture: 748x856, profile 100", log), re.findall(r".*\[second\].*", log))
+    check("the processor's decoder runs for it, and the car's decoder still has the main picture", "[video] the stream's settings" in log and len(Plane.opened) == 1 and Plane.state == Plane.PICTURE, (len(Plane.opened), Plane.state))
+    check("the bars stay before anything else, as the first six seconds of the driver display: the white frame, and the yellow bar", Phys.dot(layer(), 100, 240) == 0xFFFFFF00 and Phys.dot(layer(), 3, 3) == 0xFFFFFFFF, (hex(Phys.dot(layer(), 100, 240)),))
+    check("the display says that it draws the iPhone's own picture", "[dim] the iPhone's own picture is drawn: 748x856, whole, into the part of the layer that is seen" in log, re.findall(r".*\[dim\].*own.*", log))
+    advance(7000)
+    check("the bars are over", "[dim] the bars are over: the card from now on" in the_log(), re.findall(r".*bars.*", the_log()))
+    led = layer()
+    row = 345                                                  # 800 of the picture's 856 rows: below everything but the colour bars; scaled 748 x 856 -> 307 x 352, centred in 448 x 352
+    xs = [LEFT + 70 + x for x in (26, 77, 128, 179, 230, 282)]      # the middle of each bar
+    want = [(255, 0, 0), (0, 255, 0), (255, 255, 0), (0, 0, 255), (255, 0, 255), (0, 255, 255)]      # the iPhone's picture: red, green, yellow, blue, magenta, cyan
+    got = [rgb(Phys.dot(led, x, row)) for x in xs]
+    check("the layer has the picture, scaled to fit the seen part and centred: its colour bars, left to right", all(near(Phys.dot(led, x, row), w) for x, w in zip(xs, want)), got)
+    check("what is outside the picture, inside the seen part, is black, and so is what is not seen", Phys.dot(led, LEFT + 10, row) == 0xFF000000 and Phys.dot(led, LEFT + SEEN_W - 10, row) == 0xFF000000 and Phys.dot(led, 5, 5) == 0xFF000000, (hex(Phys.dot(led, LEFT + 10, row)),))
+    check("it is not the copied card of the main picture (grey and red halves)", not near(Phys.dot(led, LEFT + 100, TOP + 176), (0xF0, 0xF0, 0xF0), 20), hex(Phys.dot(led, LEFT + 100, TOP + 176)))
+    # the iPhone sends a picture of another size: the decoder is started anew, and 448 x 352 goes in dot for dot
+    advance(2500)                                              # ten seconds of decoding have gone by: the report is in the log (the next stream restarts the count)
+    check("the log says how many pictures were decoded and drawn, every ten seconds", re.search(r"\[second\] in ten seconds: (2[0-4]) pictures decoded, ([1-9]\d*) drawn; 2[0-4] in all", the_log()), re.findall(r".*\[second\] in ten.*", the_log()))
+    n = len(re.findall(r"decoding the iPhone's own picture", the_log()))
+    own_play(own_clip("own.h264")); advance(1500)
+    check("a stream of another size is decoded anew, and logged", len(re.findall(r"decoding the iPhone's own picture", the_log())) == n + 1 and "decoding the iPhone's own picture: 448x352" in the_log(), re.findall(r".*(?:\[second\]|\[dim\]).*", the_log())[-5:])
+    led = layer()
+    at = lambda x, y: Phys.dot(led, LEFT + x, TOP + y)
+    check("448 x 352 goes dot for dot into the seen part: the four colours of its quadrants, red, green, blue, yellow", near(at(100, 100), (255, 0, 0), 40) and near(at(300, 100), (0, 255, 0), 40) and near(at(100, 250), (0, 0, 255), 40) and near(at(300, 250), (255, 255, 0), 40), [rgb(at(*p)) for p in ((100, 100), (300, 100), (100, 250), (300, 250))])
+    check("and exactly where they are: the edge between two quadrants is at dot 224 and at row 176, and the white marker is at 32..47", near(at(223, 100), (255, 0, 0), 40) and near(at(224, 100), (0, 255, 0), 40) and near(at(100, 175), (255, 0, 0), 40) and near(at(100, 176), (0, 0, 255), 40) and near(at(40, 40), (255, 255, 255), 40) and near(at(31, 40), (255, 0, 0), 40) and near(at(48, 40), (255, 0, 0), 40), [rgb(at(*p)) for p in ((223, 100), (224, 100), (100, 175), (100, 176), (40, 40), (31, 40), (48, 40))])
+    # the stream ends: nothing more is decoded, the copied card is back (the iPhone still guides)
+    Car.put(Car.SECOND_AT + OWN_AT["ended"], 1); advance(1500)
+    check("the stream ends: the log says why it stopped, and the driver display goes back to the copied card (grey and red halves)", "[second] the iPhone's own picture is not decoded any more: the stream has ended" in the_log() and "[dim] the iPhone's own picture is not there any more" in the_log() and until(lambda: near(Phys.dot(layer(), LEFT + 100, TOP + 176), (0xF0, 0xF0, 0xF0), 12), 2500), (re.findall(r".*(?:\[second\]|\[dim\]).*", the_log())[-3:], hex(Phys.dot(layer(), LEFT + 100, TOP + 176))))
+    Car.unplug(); advance(3000)
+    check("the iPhone goes: the three patches are put back", second_words() == (0xEB00416F, 0xE1A04005, 0x1A000035), second_words())
+    check("the main picture's counter was never touched by the second stream's pictures", len(Plane.opened) == 1 and Decoder.freed <= 1, (Plane.opened, Decoder.freed))
+
+
+def ownguard():
+    """the main picture must never share video.c with the second one: while the second stream is decoded, the car's decoder does not join for the next stream; the processor
+    decodes the main picture, which takes video.c over, and the second stream is not decoded any more (the log says so, and the copy path is there); the main picture is whole"""
+    own_ready()
+    own_open(); own_play(own_clip("phone.h264"), again=True); advance(2500)
+    check("it decodes the iPhone's own picture at first", "[second] decoding the iPhone's own picture: 748x856" in the_log() and "[dim] the iPhone's own picture is drawn" in the_log(), re.findall(r".*(?:\[second\]|\[dim\]).*", the_log()))
+    place(3); advance(1500)
+    check("CarPlay's main picture ends: its video_stop does not end the second stream's use", props["live"] == 0 and "[second] the iPhone's own picture is not decoded any more" not in the_log() and Plane.state == Plane.NONE, (props, re.findall(r".*\[second\].*", the_log())[-3:]))
+    Plane.joins = False; place(4)
+    check("the car's decoder does not join for the next stream: the processor takes the main picture", until(lambda: "the car's decoder does not join" in the_log() and "[second] the iPhone's own picture is not decoded any more: the main picture took the decoder" in the_log(), 12000), re.findall(r".*(?:\[second\]|\[car\]).*", the_log())[-6:])
+    check("the second stream is given up for the rest of the connection, and the log says why", "[second] the iPhone's own picture is not decoded for the rest of this connection: the main picture is decoded by the processor now: the copied card is used" in the_log(), re.findall(r".*\[second\].*", the_log())[-4:])
+    check("the display has the copy path again: its layer is led to ours, the card is drawn (the bars first), and the iPhone's own picture is not drawn again", until(lambda: 0x7C000000 <= u32(Phys.DU + 0x120) < 0x7C300000, 4000) and len(re.findall(r"the iPhone's own picture is drawn", the_log())) == 1, (hex(u32(Phys.DU + 0x120)), re.findall(r".*\[dim\].*", the_log())[-3:]))
+    check("and the main picture is whole: every one of the first 20 pictures is decoded to the last bit, none of them the second stream's", until(lambda: len(shown) > 20, 12000) and shown[:20] == WANT[:20] and props["live"] == 2, (len(shown), props))
+    n = len(re.findall(r"decoding the iPhone's own picture", the_log())); advance(3000)
+    check("the second stream is not started again by the pictures that keep coming", len(re.findall(r"decoding the iPhone's own picture", the_log())) == n == 1 and shown[:20] == WANT[:20], n)
+
+
+def ownprocessor():
+    """the main picture is decoded by the processor from the start (the setting says so): video.c is the main picture's, the second stream is not decoded, and the log says why"""
+    Phys.setup(); connected(); dipoclient_setup(); press(26, 2); live(); advance(1500)
+    check("it is in place, and the main picture is the processor's", "[second] in place" in the_log() and not Plane.opened and until(lambda: len(shown) > 20, 8000), (len(shown), Plane.opened))
+    own_open(); own_play(own_clip("phone.h264")); advance(2000)
+    log = the_log()
+    check("the second stream is not decoded, and the log says why", "decoding the iPhone's own picture" not in log and "[second] the iPhone's own picture is not decoded for the rest of this connection: the main picture is decoded by the processor (the car's decoder is not in use): the copied card is used" in log, re.findall(r".*\[second\].*", log))
+    check("the main picture is whole: decoded to the last bit, and drawn by OpenGL", shown[:20] == WANT[:20] and GPU.draws > 20, (len(shown), GPU.draws))
+    check("the driver display never takes the second stream's picture", "the iPhone's own picture is drawn" not in log, re.findall(r".*\[dim\].*", log))
+
+
 print("----", STORY)
 globals()[STORY]()
 broken = [hex(a) for a, n in sizes.items() if bytes(uc.mem_read(a + n, 16)) != b"\xA5" * 16]
 check("no write behind a block of memory", not broken, broken)
 errors = [x for x in the_log().splitlines() if ("ERROR" in x or " there is no " in x) and "[layer] the unit's memory cannot be had" not in x]      # the stand-in has no PhysicalMemory.dll: the driver display (chosen) ends there
 if VERBOSE: print(the_log())
-check("no errors in the log but those expected", STORY in ("hurt", "lag", "late", "slow", "race", "race2", "nolist", "broken", "silent", "busy", "nothing", "gone", "stale", "other", "closed", "refused", "notjoined", "nokey", "planebroken", "coveredlong", "covered", "secondbad") or not errors, errors)
+check("no errors in the log but those expected", STORY in ("hurt", "lag", "late", "slow", "race", "race2", "nolist", "broken", "silent", "busy", "nothing", "gone", "stale", "other", "closed", "refused", "notjoined", "nokey", "planebroken", "coveredlong", "covered", "secondbad", "ownguard") or not errors, errors)
 sys.exit(1 if fails else 0)
