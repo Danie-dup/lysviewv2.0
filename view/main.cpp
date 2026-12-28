@@ -41,6 +41,7 @@ extern "C" int ihu_main(void)
   settings_load();
   graph30_check();                                         /* a run that ended with the car's decoder's picture up left the display in its mode */
   carplay_start();                                         /* before Qt, which takes up to ten seconds while the unit starts: the iPhone may connect meanwhile */
+  second_start();                                           /* CarPlay+ 1.3.0: the iPhone's own instrument-cluster picture, IHU 3.0 only; does nothing on any other unit */
 
   /* Qt objects live for the whole process: allocated generously, never freed */
   qInstallMessageHandler(on_qt_message);
@@ -62,6 +63,7 @@ extern "C" int ihu_main(void)
   shell_qml_loaded(shell);
   LOG("[view] entering the event loop");
   int rc = QGuiApplication::exec();
+  second_end();                                            /* puts the second-screen patches back, before DiPO.exe is asked to let go of the screen */
   carplay_end();                                           /* also lets go of the car's decoder */
   display_end();                                           /* what the driver display showed is put back */
   graph30_end();                                           /* and the video plane, and the display's mode, are as they were */

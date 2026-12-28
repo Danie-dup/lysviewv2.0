@@ -33,14 +33,15 @@ extern void *(*copy_fast)(void *, const void *, size_t);    /* the unit's own me
 void touch_stack(int pages);                           /* before a function with large frames runs on a thread */
 
 /* ---- settings.c: what the page lets one choose, kept in data\\settings ---- */
-enum { SET_SHARP, SET_RATE, SET_CORES, SET_DRAWING, SET_FIRST, SET_THIRD, SET_DIM, SET_AUTO, SET_DECODER, SETTINGS };
+enum { SET_SHARP, SET_RATE, SET_CORES, SET_DRAWING, SET_FIRST, SET_THIRD, SET_DIM, SET_AUTO, SET_DECODER, SET_OWNPIC, SETTINGS };
 enum { DIM_OFF, DIM_PROBE, DIM_ON };                   /* the values of SET_DIM, the only one that is not 0 or 1 */
 /* SHARP 1: the iPhone draws 1.5 times as fine; RATE 1: 60 pictures a second are asked for, not 30; CORES 1: two pictures are decoded at a time;
  * DRAWING 1: the quickest way to hand a picture to OpenGL is looked for, 0: the plain one; FIRST 1: the picture goes before other programs;
  * THIRD 1: with CORES, three pictures are decoded at a time; DIM: the driver display, DIM_OFF, DIM_PROBE (only looks and logs) or DIM_ON (shows the next turn);
  * AUTO 1: CarPlay opens by itself in full view, as soon as an iPhone is connected (qml/main.qml does it; on by default);
  * DECODER 0: the car's own decoder, which is used on an IHU 3.0 only (plane.c, graph30.c); 1: the processor's (video.c), as before. From the next CarPlay on.
- * A new one goes to the end: what is kept is in this order */
+ * OWNPIC 1: with the driver display not off, try the iPhone's own instrument-cluster picture (CarPlay stream 111, view/second30.c, IHU 3.0 only) before
+ * falling back to the copied card; on by default. A new one goes to the end: what is kept is in this order */
 extern volatile int setting[SETTINGS];
 void settings_load(void);
 void settings_set(int which, int to);
@@ -110,6 +111,13 @@ void display_crashed(void);                            /* in a crash: if a layer
 extern char car_says[220];                             /* numbers for qml/Car.qml, "": none yet */
 void car_beat(void);                                   /* once a second, on the window's thread */
 void car_normal(void);                                 /* everything is shut and right now */
+
+/* ---- second30.c: CarPlay+ 1.3.0's second screen (IHU 3.0 only) - advertises a second display and captures the iPhone's own
+ * instrument-cluster picture (stream 111) into a ring; display.c and carplay.c only need to know whether it is in place. See
+ * second30.c's own header comment for what is, and is not, in this release. */
+void second_start(void);                               /* starts its own thread; does nothing on any other unit */
+void second_end(void);                                  /* puts the three patches back before the program ends */
+int second_wanted(void);                                /* 1: the patches are in DiPO.exe right now */
 
 #ifdef __cplusplus
 }
