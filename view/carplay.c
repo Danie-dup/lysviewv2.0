@@ -1,10 +1,10 @@
-/* carplay.c - the phone's CarPlay picture in full view, from the unit's own programs.
+/* carplay.c - the phone's CarPlay picture in full view (and in the app's tile on the home screen), from the unit's own programs.
  *
  * The unit's DiPO.exe talks to the iPhone. It tells the phone how large the picture may be, puts the H.264 it gets into shared memory
  * (the "ring"), from where the unit's player takes it, and hands touches on. The menu tells it with one call what is on the screen.
  * So nothing of that is done again here. This
  *   1. writes a larger picture size (the unit has 748 x 480) to where DiPO.exe takes it from when an iPhone connects,
- *   2. makes the menu's call "CarPlay is on the screen" while Lysview is in full view, so that the phone sends its picture,
+ *   2. makes the menu's call "CarPlay is on the screen" while Lysview is in full view or in its tile, so that the phone sends its picture,
  *   3. reads along in the ring into a queue of our own, from which the pictures go to a decoder of our own (video.c) as it has room, and keeps
  *      large ones from the unit's player, and
  *   4. tells DiPO.exe where the picture is, and which finger is meant for it.
@@ -17,7 +17,7 @@
 #include "picqueue.h"
 
 volatile int carplay_link, carplay_size, carplay_live, carplay_x, carplay_y, carplay_w, carplay_h;
-static volatile int wanted, full, new_size, presses, ending;      /* from the page. ending 1: the app is being closed, 2: all is put back */
+static volatile int wanted, view, new_size, presses, ending;      /* from the page; view: VIEW_... ending 1: the app is being closed, 2: all is put back */
 
 /* ---- DiPO.exe's memory. It is always loaded at 0x10000 ---- */
 enum { CODE = 0x1E000, CODE_BYTES = 0x1A000 };         /* the functions that are checksummed, same region on every unit so far */
@@ -682,7 +682,7 @@ static DWORD worker(void *unused)
       return 0;
     }
     if (ready && now - listed > 2000) { listed = now; programs(); }
-    int go = wanted && full;
+    int go = wanted && view != VIEW_NONE;                /* in full view or in the tile */
     if (now - looked >= (state || !ready ? 40u : 250u)) {
       looked = now;
       static u32 searched;
@@ -716,7 +716,7 @@ static DWORD worker(void *unused)
       if (!open_ring()) { wanted = 0; end_live(LIVE_NO_RING); continue; }
       state = 1;
     }
-    if (!go || carplay_link != LINK_PHONE) { LOG("[car] %s", !wanted ? "stopped" : !full ? "not in full view any more" : "the iPhone is gone"); state = 0; end_live(LIVE_NO); continue; }
+    if (!go || carplay_link != LINK_PHONE) { LOG("[car] %s", !wanted ? "stopped" : !view ? "not on the screen any more" : "the iPhone is gone"); state = 0; end_live(LIVE_NO); continue; }
 
     if (taken && is.status != said) {                  /* the menu shows something else: a call, the camera, a message. It has taken the screen back itself */
       LOG("[car] the menu now says %u, it said %u", is.status, said);
@@ -796,7 +796,7 @@ static DWORD fingers(void *unused)
     u32 k[4] = { 0 }, thread, now = GetTickCount();
     int n = 0, i, from = -1;
     if (carplay_live == LIVE_YES && !tried++) name_finger = finger_call();
-    if (carplay_live != LIVE_YES || !name_finger) { waits = 0; done = presses; continue; }
+    if (carplay_live != LIVE_YES || !name_finger || view != VIEW_FULL) { waits = 0; done = presses; continue; }      /* in the tile the unit takes swipes for itself, to turn its pages: none goes to the iPhone */
     int pressed = done != presses;
     thread = word(is.input + 8);
     if (thread && peek(thread + 0x100, k, 16) && !k[0]) {
@@ -834,6 +834,6 @@ static DWORD fingers(void *unused)
 void carplay_start(void) { first_size(); thread_start("carplay", worker, 0, 128 * 1024, 249); thread_start("fingers", fingers, 0, 0, 249); }
 void carplay_resize(void) { new_size = 1; }
 void carplay_show(int on) { if (on && carplay_live < 0) carplay_live = LIVE_NO; wanted = on; }
-void carplay_full(int on) { full = on; }
+void carplay_view(int where) { view = where; }
 void carplay_press(void) { presses++; }
 void carplay_end(void) { ending = 1; for (int i = 0; i < 550 && ending != 2; i++) Sleep(20); }      /* DiPO.exe can take five seconds, twice */

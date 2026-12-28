@@ -33,7 +33,9 @@ Item {
     property string webTitle: ""
     property bool large: size === 1 || size === 2 // what is wanted
     property bool full: layoutState === 4
-    property bool showing: full && live === 2
+    property bool tileOn: (chosen >> 9 & 1) === 1  // "CarPlay in the tile": the setting after "open CarPlay at once"
+    property bool onScreen: full || (layoutState === 3 && tileOn)      // CarPlay is kept and its picture is drawn: in full view, or in the half tile on the home screen
+    property bool showing: onScreen && live === 2
     property date now: new Date()
     Timer { interval: 2000; repeat: true; triggeredOnStart: true; running: true; onTriggered: plane.now = new Date() }
     Theme { id: theme }
@@ -44,8 +46,9 @@ Item {
     function go(site) { page = "web"; browser.open(site) }
     onFullChanged: {
         if (full) { autoAllowed = true; autoStart() }       // full view entered anew
-        else { page = "home"; command(2, 0) }               // so the app always opens on its home screen
+        else page = "home"                                  // so the app always opens on its home screen
     }
+    onOnScreenChanged: if (!onScreen) command(2, 0)         // away from full view and the tile (or the tile is turned off): CarPlay ends
 
     // "Open CarPlay at once": in full view with an iPhone connected, CarPlay starts as if the tile was tapped. It is not started again after it was
     // started, stopped or given up, until the iPhone is connected anew or full view is entered anew.
@@ -261,10 +264,12 @@ Item {
             objectName: "again"
             x: 40; width: parent.width - 80
             anchors.bottom: parent.bottom; anchors.bottomMargin: 36
-            visible: plane.showing && plane.large && plane.pictureHeight > 0 && plane.pictureHeight < 600
+            visible: plane.full && plane.showing && plane.large && plane.pictureHeight > 0 && plane.pictureHeight < 600
             color: T.text2; font.pixelSize: 24; wrapMode: Text.WordWrap
             text: "Unplug the iPhone and connect it again for the full size."
         }
-        MouseArea { objectName: "touch"; anchors.fill: parent; enabled: plane.showing; onPressed: plane.command(3, 1) }
+        // In full view a finger on the picture goes to the iPhone. In the tile a tap only opens full view: the unit turns its home screen's pages
+        // with swipes there, so no touch goes on to the iPhone from the tile.
+        MouseArea { objectName: "touch"; anchors.fill: parent; enabled: plane.showing; onPressed: if (plane.full) plane.command(3, 1); onClicked: if (!plane.full) plane.fullScreenAsked() }
     }
 }

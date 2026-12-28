@@ -202,19 +202,36 @@ public:
   void place(const SystemUI_LayoutInfo &l)
   {
     int top = l.layoutState == 3 && l.secondaryY > l.y && l.secondaryY < l.y + l.height - 100 ? l.secondaryY : l.y;     /* a banner of the unit covers what is above */
+    free_top = top;
     set("safeX", l.x); set("safeY", l.y); set("safeWidth", l.width); set("safeHeight", l.height); set("freeY", top); set("layoutState", (int)l.layoutState);
     show();
   }
 
-  /* the phone's picture is only there in full view */
+  /* where the phone's picture is: in full view, or in the half tile on the home screen (state 3) if the setting says so; 0: nowhere */
+  int view_of_picture() const { return last.layoutState == 4 ? VIEW_FULL : last.layoutState == 3 && setting[SET_TILE] ? VIEW_TILE : VIEW_NONE; }
+  int picture_key() const { return view_of_picture() != VIEW_NONE && carplay_live == LIVE_YES ? carplay_w * 4096 + carplay_h + view_of_picture() * 0x10000000 : 0; }
+
+  /* The tile shows the lower part of the picture at the size it has, as wide as the tile: the picture's bottom is on the tile's bottom, and
+   * what is above `freeY` (where the unit's banner covers) or above the picture is clipped. */
+  void place_in_tile()
+  {
+    int bottom = last.y + last.height, x = last.x + (last.width - carplay_w) / 2, top = free_top > last.y ? free_top : last.y, y = bottom - carplay_h;
+    screen_clip(x, top > y ? top : y, carplay_w, bottom - (top > y ? top : y));
+    screen_place(x, y, carplay_w, carplay_h, 0);
+  }
+
+  /* the phone's picture is only there in full view, and in the tile */
   void show()
   {
-    bool full = last.layoutState == 4;
-    carplay_full(full);
-    shown = full && carplay_live == LIVE_YES ? carplay_w * 4096 + carplay_h : 0;
+    int where = view_of_picture();
+    bool full = where == VIEW_FULL;
+    carplay_view(viewed = where);
+    shown = picture_key();
     bool web = full && !shown && web_open && web_state >= WEB_LOADING;
     web_shown = web;
-    if (shown) screen_place(carplay_x, carplay_y, carplay_w, carplay_h, 0);
+    screen_clip(0, 0, 0, 0);
+    if (shown && !full) place_in_tile();
+    else if (shown) screen_place(carplay_x, carplay_y, carplay_w, carplay_h, 0);
     else if (web) screen_place(last.x, last.y + WEB_TOP, WEB_W, web_height, 1);
     else screen_place(0, 0, 0, 0, 0);
     set("live", carplay_live); set("pictureHeight", shown ? carplay_h : 0);
@@ -242,7 +259,7 @@ private:
   /* a hundred times a second: a new picture is reason to draw the window again. Five times a second: how things stand */
   void onBeat()
   {
-    if (shown != (last.layoutState == 4 && carplay_live == LIVE_YES ? carplay_w * 4096 + carplay_h : 0)) show();
+    if (shown != picture_key() || viewed != view_of_picture()) show();
     if (shown && allowed && seen != video_pictures) { seen = video_pictures; view->quickWindow()->update(); }
     web_beat();
     if (web_shown != (web_open && last.layoutState == 4 && !shown && web_state >= WEB_LOADING)) show();
@@ -285,11 +302,13 @@ private:
   int beat;                                            /* the timer of onBeat */
   int described;                                       /* the tile: 0 to be given, 1 name and picture, 2 empty */
   unsigned beats, seen;
+  int viewed = VIEW_NONE;                              /* what carplay_view was last told */
   int shown;                                           /* the size of the picture that is on the screen, 0: none */
   bool web_open = false, web_shown = false;            /* the browser's page is open; its picture is on the screen */
   int web_height = 0;
   unsigned web_seen = 0, web_words = 0;
   SystemUI_LayoutInfo last;
+  int free_top = 0;                                    /* where the app's place is free of the unit's banner: freeY of the page */
 };
 
 static void shell_static_metacall(QObject *o, QMetaObject::Call c, int id, void **a)

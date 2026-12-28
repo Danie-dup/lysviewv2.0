@@ -1,7 +1,7 @@
 /* settings.c - what the page lets one choose. The file is a digit for each, in the order of unit.h; what it lacks stays as it is here. */
 #include "unit.h"
 
-volatile int setting[SETTINGS] = { 0, 0, 1, 1, 0, 0, DIM_OFF, 1 };
+volatile int setting[SETTINGS] = { 0, 0, 1, 1, 0, 0, DIM_OFF, 1, 1 };
 
 static int most(int which) { return which == SET_DIM ? DIM_ON : 1; }      /* the largest value of one */
 
@@ -11,7 +11,7 @@ static HANDLE file(DWORD how, DWORD make)
   wsprintfW(path, L"%ssettings", g_data);
   return CreateFileW(path, how, 0, 0, make, FILE_ATTRIBUTE_NORMAL, 0);
 }
-static void tell(void) { LOG("[settings] sharp %d, 60 a second %d, two at a time %d, quickest drawing %d, first %d, three at a time %d, driver display %d, CarPlay at once %d", setting[SET_SHARP], setting[SET_RATE], setting[SET_CORES], setting[SET_DRAWING], setting[SET_FIRST], setting[SET_THIRD], setting[SET_DIM], setting[SET_AUTO]); }
+static void tell(void) { LOG("[settings] sharp %d, 60 a second %d, two at a time %d, quickest drawing %d, first %d, three at a time %d, driver display %d, CarPlay at once %d, in the tile %d", setting[SET_SHARP], setting[SET_RATE], setting[SET_CORES], setting[SET_DRAWING], setting[SET_FIRST], setting[SET_THIRD], setting[SET_DIM], setting[SET_AUTO], setting[SET_TILE]); }
 
 void settings_load(void)
 {

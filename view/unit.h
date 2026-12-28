@@ -33,12 +33,13 @@ extern void *(*copy_fast)(void *, const void *, size_t);    /* the unit's own me
 void touch_stack(int pages);                           /* before a function with large frames runs on a thread */
 
 /* ---- settings.c: what the page lets one choose, kept in data\\settings ---- */
-enum { SET_SHARP, SET_RATE, SET_CORES, SET_DRAWING, SET_FIRST, SET_THIRD, SET_DIM, SET_AUTO, SETTINGS };
+enum { SET_SHARP, SET_RATE, SET_CORES, SET_DRAWING, SET_FIRST, SET_THIRD, SET_DIM, SET_AUTO, SET_TILE, SETTINGS };
 enum { DIM_OFF, DIM_PROBE, DIM_ON };                   /* the values of SET_DIM, the only one that is not 0 or 1 */
 /* SHARP 1: the iPhone draws 1.5 times as fine; RATE 1: 60 pictures a second are asked for, not 30; CORES 1: two pictures are decoded at a time;
  * DRAWING 1: the quickest way to hand a picture to OpenGL is looked for, 0: the plain one; FIRST 1: the picture goes before other programs;
  * THIRD 1: with CORES, three pictures are decoded at a time; DIM: the driver display, DIM_OFF, DIM_PROBE (only looks and logs) or DIM_ON (shows the next turn);
- * AUTO 1: CarPlay opens by itself in full view, as soon as an iPhone is connected (qml/main.qml does it; on by default).
+ * AUTO 1: CarPlay opens by itself in full view, as soon as an iPhone is connected (qml/main.qml does it; on by default);
+ * TILE 1: CarPlay goes on in the app's tile on the home screen (the lower part of its picture), where it was in full view (on by default).
  * A new one goes to the end: what is kept is in this order */
 extern volatile int setting[SETTINGS];
 void settings_load(void);
@@ -54,7 +55,8 @@ extern volatile int carplay_x, carplay_y, carplay_w, carplay_h;      /* where th
 void carplay_start(void);
 void carplay_resize(void);                             /* the full size, for the next iPhone that connects; carplay_start does it too */
 void carplay_show(int on);                             /* it is shown whenever the app is in full view, until 0 or until it fails */
-void carplay_full(int on);                             /* whether the app is in full view */
+enum { VIEW_NONE, VIEW_TILE, VIEW_FULL };              /* where the app is on the screen: not shown, the half tile on the home screen, full view */
+void carplay_view(int where);                          /* VIEW_...: one call, so that a change from full view to the tile is not a moment of neither. CarPlay is kept while it is VIEW_TILE or VIEW_FULL; touches are passed on in VIEW_FULL only */
 void carplay_press(void);                              /* a finger has come down on the picture */
 void carplay_end(void);                                /* before the program ends: the unit's own size again */
 
@@ -81,6 +83,7 @@ int video_crop(int x, int y, int w, int h, u8 *out, u32 room, unsigned *number);
 void screen_swapped(void);                             /* after each time the window was drawn */
 int screen_start(void);
 void screen_place(int x, int y, int w, int h, int web);      /* web: the browser's picture, not the iPhone's */
+void screen_clip(int x, int y, int w, int h);          /* only this part of the picture is drawn, in window points; w 0: all of it. Before screen_place */
 void screen_draw(void);
 extern volatile unsigned screen_drawn;
 

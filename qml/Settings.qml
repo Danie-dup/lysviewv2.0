@@ -25,11 +25,12 @@ Item {
                 ["Quickest drawing", "Tries three ways to draw, keeps the fastest.", 3, 3],
                 ["CarPlay first", "Before other programs. From the next CarPlay on.", 4, 4],
                 ["Three pictures at once", "Needs two at once. Off if the sound breaks.", 5, 5],
-                ["Open CarPlay at once", "In full view, as soon as the iPhone is connected.", 7, 8]
+                ["Open CarPlay at once", "In full view, as soon as the iPhone is connected.", 7, 8],
+                ["CarPlay in the tile", "Goes on in the home screen tile. A tap opens full view.", 8, 9]
             ]
             Toggle {
                 objectName: "setting" + modelData[2]
-                width: parent.width; height: 74; name: modelData[0]; detail: modelData[1]
+                width: parent.width; height: 70; name: modelData[0]; detail: modelData[1]
                 on: (page.chosen >> modelData[3] & 1) === 1
                 onTapped: page.asked(modelData[2], on ? 0 : 1)
             }
@@ -61,5 +62,5 @@ Item {
             }
         }
     }
-    Text { objectName: "last"; x: 40; y: 810; width: parent.width - 80; text: page.last; color: T.text2; font.pixelSize: 22; wrapMode: Text.WordWrap }
+    Text { objectName: "last"; x: 40; y: 802; width: parent.width - 80; text: page.last; color: T.text2; font.pixelSize: 22; wrapMode: Text.WordWrap }
 }
