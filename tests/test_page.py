@@ -162,10 +162,12 @@ tap("carBack"); check("on the home page too", "Open: driver" in part("carTileDet
 tell(carSays=""); commands.clear()
 
 # ---- the settings ----
-tell(chosen=0b01100); tap("settingsButton"); look("settings"); on = lambda: [part("setting%d" % i).property("on") for i in range(6)]
-check("the switches are as the program says", part("settingsPage").isVisible() and on() == [False, False, True, True, False, False], on())
+tell(chosen=0b01100); tap("settingsButton"); look("settings"); on = lambda: [part("setting%d" % i).property("on") for i in (0, 1, 2, 3, 4, 5, 7)]      # the driver display, 6, is not a switch
+check("the switches are as the program says", part("settingsPage").isVisible() and on() == [False, False, True, True, False, False, False], on())
 for i, to in enumerate((1, 1, 0, 0, 1, 1)): tap("setting%d" % i); did("switch %d asks for the other" % i, (20 + i, to))
-tell(chosen=0b110011); check("and follows", on() == [True, True, False, False, True, True], on())
+tap("setting7"); did("open CarPlay at once asks to be on", (27, 1))
+tell(chosen=0b110011); check("and follows", on() == [True, True, False, False, True, True, False], on())
+tell(chosen=0b110011 | 1 << 8); look("settings, all on"); check("the switch after the driver display is a bit above its two", on() == [True, True, False, False, True, True, True], on()); tap("setting7"); did("and asks to be off", (27, 0))
 check("before the first CarPlay there is nothing to tell", "15 seconds" in part("last").property("text")); tell(rate=195, took=28); look("settings, after CarPlay"); check("then it says how it went", "19.5 pictures a second" in part("last").property("text") and "28 ms" in part("last").property("text"))
 # the driver display: off, probe, on; the third value is two bits of `chosen` (view/settings.c SET_DIM)
 dim = lambda: [part(n).property("selected") for n in ("dimOff", "dimProbe", "dimOn")]
@@ -173,7 +175,8 @@ check("the driver display row is there, and says off", part("dim").isVisible() a
 for n, (name, value) in enumerate((("dimProbe", 1), ("dimOn", 2), ("dimOff", 0))): tap(name); did("the driver display: %s asks for %d" % (name, value), (26, value))
 tell(chosen=0b01100 | 1 << 6); check("probe is shown as chosen", dim() == [False, True, False], dim())
 tell(chosen=0b01100 | 1 << 7); look("settings, driver display on"); check("on is shown as chosen", dim() == [False, False, True], dim())
-tell(chosen=0b01100); check("and off again, with the switches as they were", dim() == [True, False, False] and on() == [False, False, True, True, False, False], (dim(), on()))
+tell(chosen=0b01100); check("and off again, with the switches as they were", dim() == [True, False, False] and on() == [False, False, True, True, False, False, False], (dim(), on()))
+tell(chosen=0b01100 | 2 << 6 | 1 << 8); check("the driver display on and open CarPlay at once on do not disturb each other", dim() == [False, False, True] and on() == [False, False, True, True, False, False, True], (dim(), on())); tell(chosen=0b01100)
 tap("settingsBack"); look("home, after CarPlay"); check("the home screen too", part("homePage").isVisible() and part("rateTile").property("name") == "20 a second")
 # ---- the owner's picture of the car, from a stick ----
 mine = os.path.join(os.path.dirname(PKG), "data", "car.png"); os.makedirs(os.path.dirname(mine), exist_ok=True)
@@ -224,6 +227,25 @@ tap("home"); check("leaving the browser ends it", (10, 0) in commands and part("
 tap("wikiTile"); check("a tile opens its site", (o := opened()) == "https://en.m.wikipedia.org/wiki/Main_Page", o)
 tell(webState=3); place(3); check("leaving full view ends it too", (10, 0) in commands, commands); place(4)
 tap("newsTile"); opened(); tell(live=2); check("CarPlay's picture has the place", not part("browser").isVisible() and (10, 0) in commands, commands); tell(live=0, webState=0, webUrl="", webTitle=""); commands.clear()
+
+# ---- CarPlay opens by itself (main.qml autoStart) ----
+AUTO = 1 << 8
+tell(car=1, live=0, size=2, chosen=0b01100 | AUTO); place(4); commands.clear()
+did("nothing opens without an iPhone")
+tell(car=2); did("the iPhone connects while full view is open: CarPlay opens by itself", (2, 1))
+tell(live=1); tell(live=2, pictureHeight=856); did("and is not started again while it runs")
+tell(live=0, pictureHeight=0); did("the phone gave the screen back: not started again by itself")
+tell(car=1); tell(car=2); did("the iPhone is connected anew: it opens again", (2, 1))
+tell(live=1); tap("carplayTile"); did("the tile's stop ends it", (2, 0)); tell(live=0); did("and it is not started again by itself")
+place(3); commands.clear(); place(4); did("full view entered anew: it opens again", (2, 1))
+tell(live=1); tell(live=-3); did("a failure is not tried again by itself")
+place(3); tell(live=0); commands.clear(); place(4); did("until full view is entered anew", (2, 1))
+place(3); tell(live=0); tell(car=1); commands.clear(); tell(car=2); did("an iPhone that connects away from full view does not open it")
+place(4); did("but full view does", (2, 1))
+place(3); tell(live=0); tell(size=0); commands.clear(); place(4); did("a car that still has its own size sets ours for the next connection first, as the tile does", (1, 1), (2, 1))
+place(3); tell(live=0, size=2); tell(chosen=0b01100); commands.clear(); place(4); did("with the setting off nothing opens")
+tell(chosen=0b01100 | AUTO); did("turning it on, with the iPhone there in full view, opens it", (2, 1))
+tell(live=0, size=2, chosen=0b01100); commands.clear()
 
 tell(live=0, size=0)
 for car, says in ((-1, "out of reach"), (-2, "another CarPlay program")):

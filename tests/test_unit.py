@@ -924,10 +924,13 @@ def small():
     Car.connect(); check("and comes back with the full size, shown at once", until(lambda: props["pictureHeight"] == 856, 6000) and drawn["at"] == place_of(10, 56, 748, 856), props)
 
 
+AUTO = 1 << 8                                      # the setting after the driver display
+
+
 def chosen():
     kept = lambda: open(real(HOME + "data\\settings")).read()
-    connected(); check("what is chosen is told to the page", props["chosen"] == 0b01100, props)
-    press(20, 1); advance(500); check("three points for two: kept, and for the next connection of the iPhone", until(lambda: told() == (1122, 1284, 134, 153), 2000) and kept() == "1011000" and picture_size() == Car.OURS and props["chosen"] == 0b01101, (told(), kept(), props))
+    connected(); check("what is chosen is told to the page", props["chosen"] == 0b01100 | AUTO, props)
+    press(20, 1); advance(500); check("three points for two: kept, and for the next connection of the iPhone", until(lambda: told() == (1122, 1284, 134, 153), 2000) and kept() == "10110001" and picture_size() == Car.OURS and props["chosen"] == 0b01101 | AUTO, (told(), kept(), props))
     Car.put(Car.CLIENT + 0x160, *Car.UNIT); live(); advance(1000)      # as when the app was closed and opened again
     check("an iPhone that is connected keeps the size it has, whatever is chosen", picture_size() == Car.OURS and told() == (1122, 1284, 134, 153), (picture_size(), told()))
     press(2, 0); advance(500); Car.unplug(); advance(1500); Car.connect()
@@ -935,13 +938,14 @@ def chosen():
     live(); advance(1500)
     check("its picture is drawn smaller, over the same place", drawn["at"] == place_of(10, 56, 748, 856) and Decoder.ports[1][12:14] == [1136, 1296] and GPU.size[11][1] == 1284 and 1122 <= GPU.size[11][0] <= 1152, (drawn, Decoder.ports, GPU.size))
     check("and touches are taken there", struct.unpack_from("<4I", Car.mem, Car.INPUT + 0xC) == (10, 56, 748, 856))
-    press(20, 0); press(21, 1); check("back, and 60 a second", until(lambda: told() == Car.OURS[:4], 2000) and kept() == "0111000" and picture_size()[0] == 1122, (told(), kept(), picture_size()))
+    press(20, 0); press(21, 1); check("back, and 60 a second", until(lambda: told() == Car.OURS[:4], 2000) and kept() == "01110001" and picture_size()[0] == 1122, (told(), kept(), picture_size()))
     press(2, 0); Car.unplug(); advance(1500); check("without an iPhone the settings follow", picture_size() == Car.OURS[:5] + (60,), picture_size())
-    press(23, 0); Car.connect(); advance(1500); GPU.of.clear(); live(); advance(1500); check("the plain way only", set(GPU.of) == {11, 12} and kept() == "0110000", (GPU.of, kept()))
-    press(26, 2); advance(500); check("the driver display: on is kept as a 2, and told to the page as two bits", kept() == "0110002" and until(lambda: props["chosen"] >> 6 & 3 == 2, 2000), (kept(), props))
-    press(26, 9); advance(500); check("a value that is too large is 2", kept() == "0110002", kept())
+    press(23, 0); Car.connect(); advance(1500); GPU.of.clear(); live(); advance(1500); check("the plain way only", set(GPU.of) == {11, 12} and kept() == "01100001", (GPU.of, kept()))
+    press(26, 2); advance(500); check("the driver display: on is kept as a 2, and told to the page as two bits", kept() == "01100021" and until(lambda: props["chosen"] >> 6 & 3 == 2, 2000), (kept(), props))
+    press(26, 9); advance(500); check("a value that is too large is 2", kept() == "01100021", kept())
     check("with no memory of the unit to read, the driver display does nothing else", "[layer] the unit's memory cannot be had" in the_log() and "[dim]" not in the_log() and "[screen] output" not in the_log(), the_log()[-600:])
-    press(26, 0); advance(500); check("and off again", kept() == "0110000", kept())
+    press(26, 0); advance(500); check("and off again", kept() == "01100001", kept())
+    press(27, 0); advance(500); check("open CarPlay at once is the digit after it, and a bit above its two bits", kept() == "01100000" and until(lambda: props["chosen"] == 0b00110, 2000), (kept(), props))
 
 
 def menu():

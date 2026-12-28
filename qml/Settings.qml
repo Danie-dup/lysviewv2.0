@@ -1,5 +1,6 @@
-// Lysview - the settings. Each is a bit of `chosen`, in the order of view/unit.h; view/settings.c keeps them. The last, the driver display,
-// has two bits: chosen >> 6 & 3 is 0: off, 1: probe, 2: on.
+// Lysview - the settings. Each is a bit of `chosen`, in the order of view/unit.h; view/settings.c keeps them. The driver display (the 7th)
+// has two bits: chosen >> 6 & 3 is 0: off, 1: probe, 2: on; the ones after it are one bit higher, see the third number of each row below.
+// Every row has one line of text, so that all fit: the page is 856 high.
 import QtQuick 2.0
 import "Theme.js" as T
 
@@ -15,26 +16,27 @@ Item {
     property int dim: chosen >> 6 & 3
 
     Column {
-        x: 12; y: 96; width: parent.width - 24; spacing: 4
+        x: 12; y: 92; width: parent.width - 24; spacing: 4
         Repeater {
-            model: [
-                ["Sharper picture", "1.5 times finer, but heavier. After a change, connect the iPhone again."],
-                ["60 pictures a second", "If the processor keeps up. After a change, connect the iPhone again."],
-                ["Two pictures at once", "Uses two processor cores. From the next CarPlay on."],
-                ["Quickest drawing", "Tries three ways to draw, and keeps the fastest."],
-                ["CarPlay first", "Before other programs, but not with three at once. From the next CarPlay on."],
-                ["Three pictures at once", "Needs two at once. From the next CarPlay on. Off if the sound breaks."]
+            model: [                               // name, what it does, which setting (view/unit.h), its bit of `chosen`
+                ["Sharper picture", "Finer, but heavier. Reconnect the iPhone after.", 0, 0],
+                ["60 pictures a second", "If the CPU keeps up. Reconnect the iPhone after.", 1, 1],
+                ["Two pictures at once", "Uses two processor cores. From the next CarPlay on.", 2, 2],
+                ["Quickest drawing", "Tries three ways to draw, keeps the fastest.", 3, 3],
+                ["CarPlay first", "Before other programs. From the next CarPlay on.", 4, 4],
+                ["Three pictures at once", "Needs two at once. Off if the sound breaks.", 5, 5],
+                ["Open CarPlay at once", "In full view, as soon as the iPhone is connected.", 7, 8]
             ]
             Toggle {
-                objectName: "setting" + index
-                width: parent.width; height: 94; name: modelData[0]; detail: modelData[1]
-                on: (page.chosen >> index & 1) === 1
-                onTapped: page.asked(index, on ? 0 : 1)
+                objectName: "setting" + modelData[2]
+                width: parent.width; height: 74; name: modelData[0]; detail: modelData[1]
+                on: (page.chosen >> modelData[3] & 1) === 1
+                onTapped: page.asked(modelData[2], on ? 0 : 1)
             }
         }
         Rectangle {                                // the driver display: off, probe (only looks, and writes it in the log), on
             objectName: "dim"
-            width: parent.width; height: 100; radius: 32; color: T.card
+            width: parent.width; height: 96; radius: 32; color: T.card
             Column {
                 x: 28; width: parent.width - 28 - 300; spacing: 2
                 anchors.verticalCenter: parent.verticalCenter
@@ -59,5 +61,5 @@ Item {
             }
         }
     }
-    Text { objectName: "last"; x: 40; y: 792; width: parent.width - 80; text: page.last; color: T.text2; font.pixelSize: 22; wrapMode: Text.WordWrap }
+    Text { objectName: "last"; x: 40; y: 810; width: parent.width - 80; text: page.last; color: T.text2; font.pixelSize: 22; wrapMode: Text.WordWrap }
 }

@@ -256,7 +256,7 @@ private:
     static int photo;
     if (photo != car_photo) { photo = car_photo; set("photo", 0); set("photo", 1); }      /* 0 first, so that it is read again */
     int chosen = 0;
-    for (int i = 0; i < SETTINGS; i++) chosen |= setting[i] << i;
+    for (int i = 0; i < SETTINGS; i++) chosen |= setting[i] << (i > SET_DIM ? i + 1 : i);      /* the driver display has two bits: the ones after it begin one higher */
     set("chosen", chosen); set("rate", video_rate); set("took", video_took);
     set("car", carplay_link); set("size", carplay_size); set("live", carplay_live);
     if (beats % 100 == 1) { car_beat(); set_ascii("carSays", car_says); }      /* about once a second */

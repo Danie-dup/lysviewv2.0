@@ -42,7 +42,31 @@ Item {
     onPageChanged: if (page !== "web") browser.close()
     onShowingChanged: if (showing) page = "home"
     function go(site) { page = "web"; browser.open(site) }
-    onFullChanged: if (!full) { page = "home"; command(2, 0) }      // so the app always opens on its home screen
+    onFullChanged: {
+        if (full) { autoAllowed = true; autoStart() }       // full view entered anew
+        else { page = "home"; command(2, 0) }               // so the app always opens on its home screen
+    }
+
+    // "Open CarPlay at once": in full view with an iPhone connected, CarPlay starts as if the tile was tapped. It is not started again after it was
+    // started, stopped or given up, until the iPhone is connected anew or full view is entered anew.
+    property bool autoOpen: (chosen >> 8 & 1) === 1
+    property bool autoAllowed: true
+    property int liveWas: 0
+    function openCarplay() {                      // what a tap on the CarPlay tile does when nothing is shown
+        if (!plane.large) plane.command(1, 1)
+        plane.waiting = plane.car === 1
+        plane.command(2, 1)
+    }
+    function autoStart() {
+        if (!autoOpen || !autoAllowed || !full || car !== 2 || live > 0) return
+        autoAllowed = false
+        openCarplay()
+    }
+    onAutoOpenChanged: autoStart()
+    onLiveChanged: {
+        if (full && car === 2 && liveWas > 0 && live <= 0) autoAllowed = false       // it ended, by a tap, by the phone, or because it failed; not because the iPhone was unplugged
+        liveWas = live
+    }
 
     property string why: live === -1 ? "The car's CarPlay picture was not found." : live === -2 ? "The car's CarPlay program did not answer."
                        : live === -3 ? "The iPhone sent no picture." : live === -4 ? "The car has no second video decoder." : ""
@@ -57,7 +81,7 @@ Item {
              : "Opens small. Reconnect the iPhone for full view."
     }
     property bool waiting: false                  // CarPlay was tapped before the iPhone was there
-    onCarChanged: if (car !== 1) waiting = false
+    onCarChanged: { if (car !== 1) waiting = false; if (car !== 2) autoAllowed = true; autoStart() }
 
     Rectangle {
         id: box
@@ -142,10 +166,9 @@ Item {
                     }
                     MouseArea { id: carplayPress; anchors.fill: parent; onClicked: parent.tapped() }
                     onTapped: {
+                        plane.autoAllowed = false             // whatever the tap does, it is the user's: it is not done again by itself
                         if (plane.live === 1) { plane.command(2, 0); return }
-                        if (!plane.large) plane.command(1, 1)
-                        plane.waiting = plane.car === 1
-                        plane.command(2, 1)
+                        plane.openCarplay()
                     }
                 }
                 Rectangle {                             // doors, windows and tyres; to empty, when the car says it
@@ -194,7 +217,7 @@ Item {
                 anchors.fill: parent
                 visible: plane.full && plane.page === "settings"
                 chosen: plane.chosen
-                last: plane.rate > 0 ? "The last CarPlay: " + (plane.rate / 10).toFixed(1) + " pictures a second (fewer when little moves)" + (plane.took > 0 ? ", " + plane.took + " ms to decode each." : ".") : "After 15 seconds of CarPlay it says here how smooth it was."
+                last: plane.rate > 0 ? "The last CarPlay: " + (plane.rate / 10).toFixed(1) + " pictures a second" + (plane.took > 0 ? ", " + plane.took + " ms to decode each." : ".") : "After 15 seconds of CarPlay it says here how smooth it was."
                 onAsked: plane.command(20 + which, on)
                 onLeaveAsked: plane.page = "home"
             }
