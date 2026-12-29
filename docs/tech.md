@@ -174,3 +174,27 @@ baseline), `tests/tile_main.c`/`test_tile.py` (`SHUT` now uses 2 for closed door
 instead of an arbitrary sentinel), and `tests/test_unit.py`'s stand-in for `QVICIFCarSignal::GetInfo`/`GetInfoExtension` (added: the
 library's own "unknown" sentinel, `unit = {4, 2, 2}`, so the collapsed-tile stories keep seeing "no word from the car" as they did before -
 previously true only by the coincidence of two independently-zeroed buffers and a learned-baseline gate that is now gone).
+
+## CarPlay+ 1.3.3: the driver-display map stays still, and CarPlay comes back after the camera (view/display.c, graph30.c, carplay.c, task-1.3.3.md)
+
+Read from the car's run 10 (`openihu-xc90/docs/car-results/carplay-plus-run10/`) and from aaayd's AA+ for an IHU 3.0 (`openihu-xc90/sensuscarplay-ihu30/src/plane.h`, which
+ran in a car). Not tried in a car yet.
+
+* Run 10, run 5: `the car's own picture changed 61 times in 170510 ms; looked back 88 times, ours 61, another 27` on the copy path, and on every run `layer 7 has a picture:
+  not taken`, `layer 6 has a picture: not taken`, `no memory that is not in use`. So the aside of 1.2.0 never had memory on this car: a 3.0's spare layers both hold a picture.
+* The memory now comes from the unit's own `GraphicsLib.dll` on a 3.0 too, as AA+ takes it there: `NGFX_CreatePixmapSurface(w, h, &surface)` (a surface description of up to 16
+  words, so `display.c` gives it room for 16), the piece's address from `NSurface::GetCurrent3DRenderAddress`, `NGFX_DeletePixmapSurface` to give it back. It is still checked to
+  lie in the display's picture window (DTD1: 0x80000058) and to be page-aligned; if it is not, or the library gives none, the old spare layers (7, 6) are tried, then the copy path.
+  AA+ points the display with the driver's own register write (0x80000008, registers 0x1b6/0x1b7); here it is DSA0R/DSA1R of the layer directly, which `display.c` already wrote.
+* A car that sets the layer's addresses again (`[screen] the car has set the layer up again`) is answered within about 40 ms (`AGAIN_MS`, a guess: SHORTCUT in `draw_loop`) by
+  leading the layer back to the picture that is still there, with no copy. The number of times does not end it any more (before: more than 20 times, and it was given back for good).
+  `[dim] over: ...` now ends with how often the car did that. On the copy path (no memory at all) a picture painted over is drawn again at once (nine dots are compared), and counted.
+* The camera: graph30 waits for `mode` (the display's own) after a cover, and a third mode is taken for the camera's for ever. The car's own CarPlay page is such a mode, and
+  carplay.c kept `changed = now` while graph30 said covered, so nothing was asked: a black page. Now, if the menu says CarPlay (3) while nothing of ours is up for 1.5 s
+  (`NATIVE_MS`), `graph30_uncover()` lets go of the display; and, from the display's return (or that), `leave_native()` has the car end the page as `give_back()` does
+  (`car_takes()`), `graph30_anew()` takes the mode that is then there as the car's own, and `take()` asks the phone. The wait for an out-of-date CarPlay status is 500 ms
+  instead of 3 s after a camera.
+* The log is flushed (`log_sync`) at every `[car] iPhone N, on the screen S, owner O` change, at "the menu now says", at the display's being taken and given back
+  (`[car] the display is ...`), and at every graph30 display change (`sync_wanted`, done by the graph thread and `graph30_tidy`, never under the renderer's lock or on Qt's thread).
+
+Tests: `tests/test_unit.py planeaside covernative coverback` (`@3.0`), and `tests/graph30_test.c` (the display's change is on the disk; `graph30_uncover`).

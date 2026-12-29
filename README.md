@@ -8,7 +8,7 @@ instead of the car's own 748 × 480, with nothing but the head unit itself. No a
 soon as the iPhone is connected. Nothing else is in it.
 
 It is a fork of kaamo5's Lysview, which is a fork of [Lystic317/lysviewv2.0](https://github.com/Lystic317/lysviewv2.0). Version 1.0.0
-is where CarPlay+ starts: it does CarPlay and the car's state, and nothing else. Version 1.1.0 can use the IHU 3.0's own video decoder; 1.2.0 also lets the driver display's map read its picture (1.2.1: from what the unit's renderer puts on the middle screen). 1.2.2 draws it only while the iPhone guides a route, on an IHU 3.0. 1.3.0 adds an experiment: the iPhone's own instrument-cluster picture on the driver display, instead of the copied map, on an IHU 3.0. 1.3.1 adds a second way to write the patch words when the unit's WinCE refuses the first (run 8's `error 87`) and fixes the crash mark.
+is where CarPlay+ starts: it does CarPlay and the car's state, and nothing else. Version 1.1.0 can use the IHU 3.0's own video decoder; 1.2.0 also lets the driver display's map read its picture (1.2.1: from what the unit's renderer puts on the middle screen). 1.2.2 draws it only while the iPhone guides a route, on an IHU 3.0. 1.3.0 adds an experiment: the iPhone's own instrument-cluster picture on the driver display, instead of the copied map, on an IHU 3.0. 1.3.1 adds a second way to write the patch words when the unit's WinCE refuses the first (run 8's `error 87`) and fixes the crash mark. 1.3.2 turns the second screen off by default and flushes the log before every risky step. 1.3.3 (not tried in a car yet) stops the driver display's map from flickering while driving, and brings CarPlay back after the reversing camera when the car had switched to its own, black, CarPlay page.
 
 What is in it:
 
@@ -116,7 +116,7 @@ Good to know:
 * If the head unit goes down within a minute of the start, the next start leaves the size alone. A tap on the CarPlay card sets it again.
 * The reversing camera, calls and messages of the car come first. CarPlay comes back after them.
 * CarPlay+ keeps the logs of its last runs in its own folder on the head unit. It copies them to a USB stick only if that has a folder
-  called `lysview`, and sends them nowhere. The first line of a log says `CarPlay+ 1.3.1`.
+  called `lysview`, and sends them nowhere. The first line of a log says `CarPlay+ 1.3.3`.
 * You are responsible for driving safely and for the law where you drive.
 
 ## How it works
@@ -130,7 +130,7 @@ writes anything, it compares the running program with the two it was made for by
 joins the unit's `DecoderFilterH264` to its `DTDVideoRenderer` through a gate of its own, and has the renderer draw on the unit's video plane, which lies
 *under* the window. The page is then see-through where the picture is (`under` in [qml/main.qml](qml/main.qml)) and OpenGL draws nothing
 ([view/screen.c](view/screen.c)). [view/plane.c](view/plane.c) joins the filters on a thread of its own, as that can take seconds. When the reversing camera
-takes the display, the picture steps aside, the filters are let go, and CarPlay is asked for anew once the display is given back. If the filters do not join,
+takes the display, the picture steps aside, the filters are let go, and CarPlay is asked for anew once the display is given back. If the car then sits on its own CarPlay page (the menu says CarPlay and nothing of ours is up), that page is black, as nothing decodes for it: graph30 lets go of the display, the menu is told that something else is on the screen so that the page ends, and the phone is asked again (1.3.3, `[car] after the camera` in the log). If the filters do not join,
 the processor decodes that connection and the log says why. A program that ends with the picture up leaves the display in the picture's mode and a marker
 file (`\Temp\CarPlayPlus-decoder.open`); the next start puts the display back. How it works in detail, and what is not known, is in
 [CarPlay Core's notes](https://github.com/nis057489/Sensus-CarPlay-Core/blob/main/docs/how-it-works.md) ("An IHU 3.0").

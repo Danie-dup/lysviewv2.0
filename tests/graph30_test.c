@@ -317,6 +317,9 @@ int main(int argc, char **argv)
   calls[0] = 0; the_mode = 7;                           /* the camera, say, takes the display */
   check("another mode on the display: the picture steps aside", until_state(G30_READY, 1000) && until(&file_there, 0, 1000));
   check("neither that mode nor the one video surface is touched: the camera has it. The filters are let go", !strcmp(calls, "stop 3;stop 2;") && the_mode == 7 && !refs() && graph30_covered());
+  Sleep(50);
+  { const char *line = strstr(said, "the display: up -> covered");
+    check("the display's change to the camera's is on the disk at once, not at the next periodic flush", line && synced > (size_t)(line - said)); }
   n = (int)W.last; picture(0); picture(0); graph30_tidy(); Sleep(400);
   check("nothing is drawn meanwhile, no whole picture is asked for, and the surface still is the camera's", (int)W.last == n && !graph30_wants_key() && the_mode == 7 && untouched());
   calls[0] = 0; the_mode = 2; Sleep(300); picture(1); Sleep(200);
@@ -342,6 +345,14 @@ int main(int argc, char **argv)
   check("the camera gives our own mode back: the display gets its old one all the same", !strcmp(calls, "set 2;disp 0;hide 1;") && the_mode == 2 && !graph30_covered());
   for (n = 0; n < 400 && !graph30_wants_key(); n++) Sleep(10);
   check("and the picture can begin anew", n < 400); graph30_close(); up(); check("which it does", graph30_state() == G30_PICTURE);
+  the_mode = 7; until_state(G30_READY, 1000); until(&file_there, 0, 1000); calls[0] = 0; the_mode = 9; Sleep(150); graph30_tidy();
+  check("a third mode that stays (the car's own CarPlay page, say) is waited for as the camera's", graph30_covered() && the_mode == 9 && untouched());
+  graph30_uncover(); Sleep(50);
+  { const char *line = strstr(said, "the display: covered -> off");
+    check("the car says that it is its own page, not the camera: what was left of the picture goes, and the mode is left to the car", !graph30_covered() && !surfaces && the_mode == 9 && strstr(calls, "hide 1;") && strstr(said, "its own CarPlay page, not the camera")
+          && line && synced > (size_t)(line - said)); }
+  graph30_uncover(); check("it is no use once it is done", !graph30_covered());
+  graph30_close(); the_mode = 2; Sleep(50); graph30_anew(); up(); check("and with the car's mode back, and CarPlay asked for anew, the picture goes up again", graph30_state() == G30_PICTURE);
   the_mode = 7; until_state(G30_READY, 1000); until(&file_there, 0, 1000); graph30_close(); calls[0] = 0; W.made = 0;
   for (n = 0; n < 3; n++) { if (graph30_open(1280, 720, 320, 640, 748, 856) != -1) break; graph30_tidy(); graph30_anew(); Sleep(300); }
   check("asked to open while the camera is up: it waits however long that takes, and the camera's mode is not taken for the car's own", n == 3 && !W.made && untouched() && the_mode == 7 && graph30_covered());

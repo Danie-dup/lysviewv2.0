@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 STORIES = ["show", "small", "menu", "jam", "silent", "nothing", "gone", "stale", "other", "closed", "refused", "back", "busy", "chosen", "words", "leave", "own", "faster", "clock", "swipes", "broken", "early", "again", "replug", "handed", "nolist"]
 STORIES += [s + "@3.0" for s in STORIES] + ["soft@3.0", "hurt@3.0", "lag@3.0", "late@3.0", "slow", "slow@3.0", "race", "race@3.0", "race2@3.0", "quick", "quick@3.0", "steady@3.0"]
-PLANE_STORIES = ["plane", "covered", "coveredlong", "notjoined", "nokey", "opening", "playerless", "planecpu", "planebroken", "planedim", "planeprobe", "planeguide", "planeidle", "planesum"]      # the car's own decoder, on a 3.0 that has no libomxr_core.dll
+PLANE_STORIES = ["plane", "covered", "coveredlong", "notjoined", "nokey", "opening", "playerless", "planecpu", "planebroken", "planedim", "planeprobe", "planeguide", "planeidle", "planesum", "planeaside", "covernative", "coverback"]      # the car's own decoder, on a 3.0 that has no libomxr_core.dll
 STORIES += [s + "@3.0" for s in PLANE_STORIES]              # the same with the other known unit, and its own: no decoder library
 SECOND_STORIES = ["second", "secondbad", "secondalias", "secondaliasbad", "secondoff", "secondstrikes"]     # CarPlay+ 1.3.0's second screen (view/second30.c): IHU 3.0 only
 STORIES += [s + "@3.0" for s in SECOND_STORIES]
@@ -36,7 +36,7 @@ from unicorn.arm_const import *  # noqa: E402, F403
 (STORY, _, MODEL), VERBOSE = sys.argv[1].partition("@"), "-v" in sys.argv
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PLANE = STORY in PLANE_STORIES or STORY in OWN_STORIES
-DIM_STORIES = ("planedim", "planeprobe", "planeguide", "planeidle", "planesum", "secondalias", "secondaliasbad") + tuple(OWN_STORIES)      # the driver display has the unit's memory and a chip (Phys)
+DIM_STORIES = ("planedim", "planeprobe", "planeguide", "planeidle", "planesum", "planeaside", "secondalias", "secondaliasbad") + tuple(OWN_STORIES)      # the driver display has the unit's memory and a chip (Phys)
 PKG = os.path.join(ROOT, "build", "fake30" if PLANE else "", "pkg")
 UNIT = os.path.join(ROOT, "build", "test", sys.argv[1])
 HOME = "\\HDD3\\Qt\\0x000000B9\\"
@@ -326,6 +326,9 @@ def on_call(_uc, at, _size, _):
         assert arg(1) in (0x80000058, 0x80000074, 0x8000000C), "DTD1: is only asked for its window, and by the probe for a layer's registers and the register table (which this stand-in has as zeros)"
         if arg(1) == 0x80000058: w32(arg(4), 0x7B100000, 0x7F300000 - 0x7B100000)
         w32(arg(6), {0x80000058: 8, 0x80000074: 20, 0x8000000C: 4}[arg(1)]); r = 1
+    elif n == "NGFX_CreatePixmapSurface" and STORY == "planeaside": Phys.pieces.append((arg(0), arg(1))); r = 0x5000      # the unit's library gives a piece of video memory (a 3.0's, as aaayd's plane.h): w, h, a description
+    elif n == "?GetCurrent3DRenderAddress@NSurface@@QAAKXZ" and STORY == "planeaside": r = Phys.PIECE
+    elif n == "NGFX_DeletePixmapSurface" and STORY == "planeaside": Phys.freed.append(arg(0)); r = 1
     elif n == "CeGetTotalProcessors": r = 4
     elif n == "CeGetIdleTimeEx": assert 1 <= arg(0) <= 4; w32(arg(1), int(now) * arg(0) // 5); r = 1
     elif n == "GetCurrentProcessorNumber":            # asked once for each picture that the program has decoded itself
@@ -714,7 +717,7 @@ class Plane:
     """an IHU 3.0's filters and its video plane, as far as view/graph30.h promises: tests/fake_graph30.c. What it is given and shows is noted where the
     stories look for it on a 3.2: Decoder.given, Decoder.freed, drawn"""
     BOX, NONE, READY, PICTURE, FAILED = 0x71000000, 0, 2, 3, 4
-    state, opened, place, places, shown, waiting, begun, settings, checked, tidied, ended = 0, [], None, [], 0, 0, False, b"", 0, 0, 0
+    state, opened, place, places, shown, waiting, begun, settings, checked, tidied, ended, uncovered = 0, [], None, [], 0, 0, False, b"", 0, 0, 0, 0
     due, early, anew, ends = None, [], 0, []          # the size that is expected, and what of it came before the filters were joined
     joins, busy_until, covered, gone, wants_key, alone, deaf, broken = True, 0, False, False, False, False, False, False      # what the stories set
 
@@ -751,6 +754,7 @@ class Plane:
         return 1
     def put(x, y, w, h, *_): Plane.place = (x, y, w, h) if w else None; Plane.places.append(Plane.place); Plane.show(); return 0
     def tidy(*_): Plane.tidied += 1; return 0
+    def uncover(*_): Plane.uncovered += 1; Plane.covered = False; return 0                    # the car's own CarPlay page is on the display, not the camera: graph30 lets go of the display
     def check(*_): Plane.checked += 1; return 0
     def end(*_): Plane.ended += 1; Plane.size_then = picture_size(), told(); assert Plane.state == Plane.NONE, "the decoder is still open"; return 1
     def state_now(*_): return Plane.FAILED if Plane.broken else Plane.state
@@ -758,7 +762,7 @@ class Plane:
     def picture(which, *_):                                                            # graph30_picture, field by field: address, number, w, h, from, the stream's own w and h
         p = Plane
         return p.where or p.BUFFERS[p.shown % 3] if which == 0 else p.shown if which == 1 else (0, 0, 748, 856, 0, 752, 864)[which]
-    CALLS = [open, give, close, state_now, lambda *_: Plane.shown, lambda *_: Plane.alone, lambda *_: len(Plane.early) or Plane.waiting, lambda *_: 120 - len(Plane.early), lambda *_: Plane.wants_key or Plane.gone and not Plane.covered, put, tidy, lambda *_: Plane.covered, check, end, expect, fresh, picture]
+    CALLS = [open, give, close, state_now, lambda *_: Plane.shown, lambda *_: Plane.alone, lambda *_: len(Plane.early) or Plane.waiting, lambda *_: 120 - len(Plane.early), lambda *_: Plane.wants_key or Plane.gone and not Plane.covered, put, tidy, lambda *_: Plane.covered, check, end, expect, fresh, picture, uncover]
 
     def called(_uc, _kind, _at, _size, what, _): w32(Plane.BOX, int(Plane.CALLS[what - 1](*struct.unpack("<6i", uc.mem_read(Plane.BOX + 4, 24)))))
 
@@ -772,8 +776,8 @@ class Phys:
     """the unit's physical memory and the display chip of a 3.0, for planedim: PhysicalMemory.dll's map gives the same address (made on first use, as zeros), and the
     chip has what display.c looks at: an R-Car H1, a 640 x 480 output with layer 1 (ARGB8888) on it, the middle screen's output with layers 5 and 4 as run 5 had them (4: the
     renderer's picture of CarPlay, 748 x 856 at 10,56, three pictures of 768 x 1024 x 4 bytes), and two layers that are in no list"""
-    pages, maps, unmaps, wrote = set(), [], [], []
-    DU, PICTURE, ROWS = 0xFFF80000, [None], 864
+    pages, maps, unmaps, wrote, pieces, freed = set(), [], [], [], [], []
+    DU, PICTURE, ROWS, PIECE = 0xFFF80000, [None], 864, 0x7E000000      # PIECE: where the library's piece of memory is, in the display's picture window
     def ensure(at, n):
         start = None
         for pg in range((at >> 12), ((at + n - 1) >> 12) + 2):
@@ -1000,7 +1004,7 @@ def lag():
     check("the processor is too slow, but the ring is read all the same: no gap, the phone is asked once", props["live"] in (1, 2) and asked == 1 and len(shown) > 240 and "once more" not in the_log(), (asked, len(shown), props))
     peak = [int(x) for x in re.findall(r"\[queue\] in ten seconds at most (\d+) pictures", the_log())]
     check("the pictures wait in a queue of the program's own, and the log says how many", len(peak) >= 1 and max(peak) > 100, peak)
-    check("the log says how much of each processor is left", "idle 19% 39% 60% 80%" in the_log(), re.findall("processors used.*", the_log()))
+    check("the log says how much of each processor is left", re.search(r"idle 19% 39% (?:59|60)% (?:79|80)%", the_log()), re.findall("processors used.*", the_log()))      # the stand-in's idle time follows its clock, which the log's flush at a change of the screen's owner moves by a millisecond or two
     check("what is left of the old stream is not taken for the new one", "the stream has ended" not in the_log())
     advance(60000)
     check("a queue that is full ends it the old way: asked anew, and the log says so", "[queue] full" in the_log() and "once more: a piece is missing" in the_log() and len(Car.asked_phone) > asked, (len(Car.asked_phone), props))
@@ -1366,6 +1370,32 @@ def coveredlong():
     check("the display is given back: CarPlay comes by itself", until(lambda: len(Plane.opened) == 2 and props["live"] == 2, 8000) and Car.says[n:] == [3], (props, Car.says[n:]))
 
 
+def covernative():
+    """the camera, and then the car's own CarPlay page, whose display mode graph30 takes for the camera's for ever: the menu says CarPlay, so the display is let go, the car is made to
+    leave its (black) page, and the phone is asked again"""
+    connected(); live(); advance(1000)
+    n, freed = len(Car.says), Decoder.freed; Car.menu(0); Plane.covered = True; advance(3000)
+    check("the camera: nothing is asked, and nothing is let go", len(Car.says) == n and not Plane.uncovered and len(Plane.opened) == 1, (Car.says[n:], Plane.uncovered, Plane.opened))
+    Car.menu(3); advance(800)
+    check("the menu says CarPlay for a short while: that may be its own call, nothing happens yet", not Plane.uncovered and len(Car.says) == n, (Plane.uncovered, Car.says[n:]))
+    check("it stays: graph30 is told that the display is the car's own page's", until(lambda: Plane.uncovered == 1, 4000), Plane.uncovered)
+    check("the car is made to leave its page, then the phone is asked for its screen", until(lambda: Car.says[n:] == [Car.OTHER, 3], 4000), Car.says[n:])
+    check("the display is told that the mode that is there is the car's own", Plane.anew == 2, Plane.anew)
+    check("and CarPlay is back, with new filters", until(lambda: len(Plane.opened) == 2 and props["live"] == 2, 12000), (props, Plane.opened))
+    log = the_log()
+    check("the log says what happened, and what was said is on the disk as it happened", re.search(r"\[car\] the display is taken by something else \(the camera, say\): the menu says \d+, the screen's owner is \d+", log) and "[car] the display is given back: the menu says 3" in log and "[car] after the camera: the menu says 3 (CarPlay)" in log and "the car has left its CarPlay page" in log, re.findall(r".*\[car\].*(?:display|camera|CarPlay page).*", log))
+
+
+def coverback():
+    """the camera is over, graph30 has the display back, and the car is on its own CarPlay page all the same: the same, without the display to let go"""
+    connected(); live(); advance(1000)
+    n = len(Car.says); Car.menu(0); Plane.covered = True; advance(3000)
+    Car.menu(3); Plane.covered = False
+    check("the car is made to leave its page, then the phone is asked, with no more than a second of waiting", until(lambda: Car.says[n:] == [Car.OTHER, 3], 2500) and not Plane.uncovered, (Car.says[n:], Plane.uncovered))
+    check("and CarPlay is back", until(lambda: len(Plane.opened) == 2 and props["live"] == 2, 12000), (props, Plane.opened))
+    check("the display was given back, and said so", "[car] the display is given back: the menu says" in the_log(), re.findall(r".*\[car\] the display.*", the_log()))
+
+
 def notjoined():
     """the filters do not join: the processor decodes this connection, and says why"""
     Plane.joins = False; connected(); live(); advance(1000)
@@ -1498,6 +1528,31 @@ def planesum():
     check("whether the iPhone guides is not known: the map is drawn, and the log says so once", len(re.findall(r"whether the iPhone guides is not known here: the map is always shown", log)) == 1 and 0x7C000000 <= u32(Phys.DU + 0x120) < 0x7C300000, (hex(u32(Phys.DU + 0x120)), re.findall(r".*iPhone guides.*", log)))
     guided(1); advance(1500)
     check("it is not asked again, with the same DiPO.exe", len(re.findall(r"is another one", the_log())) == 1, re.findall(r".*another one.*", the_log()))
+
+
+def planeaside():
+    """a 3.0 as run 10 showed it: layer 7 and layer 6 both hold a picture, so no spare layer's memory is free to lead the driver display's layer to; the unit's GraphicsLib gives a piece
+    of video memory instead. The car's own pictures are never written; when the car sets the layer's addresses again, as it did while it drove, the layer is led back at once, as often as that
+    happens, and it is not given up"""
+    Phys.setup(); Phys.ensure(0x7C000000, 0x300000); uc.mem_write(0x7C000000, b"\x11" * 4096)        # layer 7 has a picture
+    connected(); press(26, 2); live(); advance(9000)
+    layer = lambda: (u32(Phys.DU + 0x120), u32(Phys.DU + 0x124))
+    ours = lambda: Phys.PIECE <= layer()[0] < Phys.PIECE + 0x300000 and layer()[0] == layer()[1]
+    dot = lambda dx, dy: Phys.dot(layer()[0], 96 + dx, 16 + dy)
+    log = the_log()
+    check("the layer is led to the library's piece, and the log says from where", ours() and "[screen] output 0, plane 1 is led from 7b200000, 7b400000 to memory of our own 0, 7e000000" in log and "has a picture: not taken" not in log, (tuple(map(hex, layer())), re.findall(r".*\[screen\].*", log)))
+    check("the card is drawn there: the left half grey, the right half red", dot(100, 176) == 0xFFF0F0F0 and dot(350, 176) == 0xFFC03030, (hex(dot(100, 176)), hex(dot(350, 176))))
+    check("the piece is asked for once, as one piece of the layer's two pictures and a note", len(Phys.pieces) == 1 and Phys.pieces[0][0] == 640 and Phys.pieces[0][1] * 2560 >= 2 * 1228800 + 16, Phys.pieces)
+    bad = []
+    for i in range(40):                                                                    # the car sets the layer up again, 40 times: each is put right within a look
+        w32(Phys.DU + 0x120, 0x7B200000, 0x7B400000); advance(120)
+        if not ours() or dot(100, 176) != 0xFFF0F0F0: bad.append((i, tuple(map(hex, layer())), hex(dot(100, 176))))
+    check("each time the layer is led back to ours, with the card still in it, and the layer is never given up", not bad and "is given back" not in the_log() and "[screen] the car has set the layer up again: 7b200000, 7b400000" in the_log(), (bad[:3], re.findall(r".*\[screen\].*", the_log())[-4:]))
+    check("the log tells the first few, not every one", len(re.findall(r"the car has set the layer up again", the_log())) <= 6, len(re.findall(r"the car has set the layer up again", the_log())))
+    check("the car's own pictures were never mapped, so never written", not [m for m in Phys.maps if 0x7B100000 <= m[0] < 0x7C000000], [(hex(a), n) for a, n in Phys.maps])
+    w32(Phys.DU + 0x120, 0x7B300000, 0x7B500000); advance(300)
+    guided(0); advance(1500)
+    check("the iPhone does not guide any more: the layer has the car's addresses that it last had, not the first ones, and the piece is given back", layer() == (0x7B300000, 0x7B500000) and len(Phys.freed) == 1, (tuple(map(hex, layer())), Phys.freed))
 
 
 def planeprobe():

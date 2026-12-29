@@ -7,8 +7,9 @@
  *
  * The chip is told by PRR, and nothing else is touched if it is not one that is known. The clock of the display unit is looked at before anything of it
  * is read, and again before every look. Each output is told by its size: 768 x 1024 is the middle screen and is never written; on a 3.0 the one that is
- * 640 x 480 (or 960 x 540) is the driver display, and only a layer of it is drawn in. No register is written on a 3.0, only the memory of a layer that passes
- * every check (plane_accept), and what was there is put back when it ends. On a 3.2 it is Zephyre's: the layer is led aside, which writes its addresses.
+ * 640 x 480 (or 960 x 540) is the driver display, and only a layer of it is drawn in. On both chips the layer is led aside (Zephyre's way, below): it is shown a picture
+ * that no one else draws in, and the only registers written are that layer's DSA0R and DSA1R, put back when it ends, and set again if the car sets them anew. Only if there
+ * is no memory for that, on a 3.0, the memory of a layer that passes every check (plane_accept) is drawn in, and what was there is put back when it ends.
  *
  *   DIM_PROBE: reads and logs only, once when CarPlay's picture is there and every 30 seconds after: PRR, the clock, the outputs, the layers, what the
  *              unit's own driver (DTD1:) says of them, and whether the layers' addresses change. Nothing is written, nowhere.
@@ -27,7 +28,7 @@
 volatile int display_state;                            /* DISPLAY_... */
 
 enum { PRR_PAGE = 0xFF000000, PRR_AT = 0x44 };
-enum { MOST_PLANES = 16, MOST_BUFFERS = 12, PICTURE_MS = 200, GUIDE_MS = 500, PROBE_MS = 30000, WATCH_MS = 100, FULL_EVERY = 20, SEEN = 30 };
+enum { MOST_PLANES = 16, MOST_BUFFERS = 12, PICTURE_MS = 200, GUIDE_MS = 500, PROBE_MS = 30000, WATCH_MS = 100, FULL_EVERY = 20, SEEN = 30, AGAIN_MS = 40 };
 #define DTD_FB_INFO 0x80000058u                        /* DDI_Get_Fb_Info: out {base, size} of the picture memory */
 #define DTD_PLANE 0x80000074u                          /* in: a layer's number 1 to 8; out: DSXR, DSYR, MWR, DSA0R, DSA1R */
 #define DTD_REG_READ 0x8000000Cu                       /* DDI_Input_Reg: in: a number in the driver's register table; out: its value. 0x80000004 and 08 WRITE: never used */
@@ -558,6 +559,17 @@ static void check_back(const plane *p, const u8 *va, const char *when)
   if (checks <= 6 || checks % 50 == 0) LOG("[dim] %s: plane %d middle %x, ours %x, on show %d, DSSR %x; %u of %u as ours", when, p->n, got, want, p->shown, REG(chip->group_off[p->out] + 8), same, checks);
 }
 
+/* whether the picture that is on show still has our dots, at nine places: the car repaints the layer while it drives, and what is not led aside is painted over again */
+static int ours_still(const plane *p, const u8 *va)
+{
+  if (!va || !ready || p->kind != ARGB8888) return 1;
+  for (int k = 0; k < 9; k++) {
+    int x = p->w * (k % 3 * 2 + 1) / 6, y = p->h * (k / 3 * 2 + 1) / 6;
+    if (*(volatile const u32 *)(va + p->start + (u32)y * p->stride + (u32)x * 4) != ready[y * p->w + x]) return 0;
+  }
+  return 1;
+}
+
 static void go_over(const plane *p, u8 *to)
 {
   static u16 small[2048];
@@ -592,6 +604,7 @@ static int buffer_of(const plane *p, u32 at)
 enum { NOTE = 0x4E4F5445 };
 static struct { int on, slot, layer, shows; volatile u32 *reg; void *piece; u8 *va; u32 at, room, was[2], *note, led, again; } aside;      /* layer 0: the memory is `piece`; shows: how often the layer was hidden and is shown by us */
 static int aside_never;
+static u32 aside_reset, repainted;                    /* for the log: how often the car set the layer's addresses anew, and a picture that the car had painted over was drawn again */
 
 static int ours(u32 at) { return at == aside.at || at == aside.at + aside.room; }
 static void lead(volatile u32 *reg, u32 first, u32 second) { reg[0] = first; reg[1] = second; }      /* DSA0R, DSA1R: taken over by the chip between two pictures */
@@ -624,7 +637,7 @@ static int marked(const wchar_t *name)
 static void *piece_of(u32 stride, u32 all, u32 *at)
 {
   static int tried;
-  u32 about[8] = { 0 };                                /* six words are written */
+  u32 about[16] = { 0 };                               /* the library writes a surface's description: six words on a 3.2, up to 16 on a 3.0 (aaayd's plane.h, a car's run), so room for 16 */
   if (tried < 0 || stride & 63) return 0;
   if (!tried) {
     tried = -1;
@@ -684,7 +697,9 @@ static int aside_begin(const plane *p)
   if (!chip->zephyre && p->cls != DU_DRIVER) return 0;      /* the middle screen is never led anywhere */
   u32 room = (p->bytes + 4095) & ~4095u, all = room * 2 + 16, at = 0;
   if (!p->also && led_before(p, room)) return 0;       /* with the next look, from the car's own addresses */
-  void *piece = p->also && chip->zephyre ? piece_of(p->stride, all, &at) : 0;      /* a 3.0: only a layer's picture that was never drawn in, below */
+  /* a 3.0 too (run 10: layers 7 and 6 both hold a picture there, so the memory of a spare layer is never free): the unit's GraphicsLib.dll gives out a piece of video memory
+   * as aaayd's AA+ takes it on a 3.0 (NGFX_CreatePixmapSurface, GetCurrent3DRenderAddress). If it gives none, the layers below */
+  void *piece = p->also ? piece_of(p->stride, all, &at) : 0;
   if (piece) {
     u8 *va = map(at, all);
     if (va) return aside_from(p, va, at, room, 0, piece);
@@ -761,6 +776,7 @@ static void draw_loop(int *end)
   int have_card = 0, guide = -2, barred = 0, unknown = 0;      /* guide: carplay_guiding() last, -2: not asked yet. barred: the bars were begun, in the first run of drawing only. unknown: said so */
   ready_plane = -1;
   card_dim.w = 0; own_picture = 0;
+  aside_never = 0; aside_reset = repainted = 0;          /* a run of its own: what failed before may work now */
   pattern_until = 0; checks = same = over = 0;
   if (!chip->zephyre) {                                /* the unit's own driver must say the same of its picture memory as the table does, or nothing is drawn */
     u32 base = 0, size = 0;
@@ -783,7 +799,7 @@ static void draw_loop(int *end)
       guide_at = t + GUIDE_MS;
       if (g < 0 && !unknown) { unknown = 1; LOG("[dim] whether the iPhone guides is not known here: the map is always shown"); }
       if (g == 0 && guide != 0) LOG("[dim] the iPhone does not guide a route: the car's own picture is back");
-      if (g != 0 && guide == 0) { LOG("[dim] the iPhone guides a route: the map is drawn"); since = t; have_card = 0; fetched = 0; fetch_at = 0; shown = 0; number++; ready_plane = -1; }      /* again, from a new look */
+      if (g != 0 && guide == 0) { LOG("[dim] the iPhone guides a route: the map is drawn"); aside_never = 0; since = t; have_card = 0; fetched = 0; fetch_at = 0; shown = 0; number++; ready_plane = -1; }      /* again, from a new look */
       if (g != 0 && !barred) { barred = 1; pattern_until = t + 6000; since = t; }      /* the bars, the first time only */
       if (g == 0) pattern_until = 0;
       guide = g < 0 ? -1 : g;
@@ -810,19 +826,27 @@ static void draw_loop(int *end)
     if (!have_card) { Sleep(50); continue; }
     for (int i = 0; i < n; i++) {
       if (p[i].middle || !p[i].kind || (p[i].hidden && aside_never)) continue;      /* a hidden one painted over would show the car's own map at every change */
-      if (aside.on && (taken_back() || p[i].bytes > aside.room || aside.again > 20)) { LOG("[screen] layer %d is given back: %u bytes, set up again %u times", aside.layer, p[i].bytes, aside.again); aside_never = 1; put_back(); break; }      /* with the next look the other way */
+      if (aside.on && (taken_back() || p[i].bytes > aside.room)) { LOG("[screen] layer %d is given back: %u bytes, set up again %u times", aside.layer, p[i].bytes, aside.again); aside_never = 1; put_back(); break; }      /* with the next look the other way */
       int was_on = aside.on;
       if (aside_begin(&p[i])) {
         if (!was_on) shown = 0;
         if (aside.reg != &REG((u32)p[i].n * 0x100 + 0x20)) continue;      /* one layer is led aside; a car has no second one there */
         int again = 0;
-        if (shown && t - aside.led >= 100) for (int j = 0; j < 2; j++) {      /* after the unit has slept, say: the addresses are the car's again */
+        /* SHORTCUT: 40 ms is a guess for "two pictures of the chip later", so that our own write is not read as the car's; a car that sets the addresses at every picture is
+         * corrected within that and within a poll (10 ms). A wrong guess costs one more look, not a picture: nothing is drawn again for it, see below */
+        if (shown && t - aside.led >= AGAIN_MS) for (int j = 0; j < 2; j++) {      /* after the car has drawn its next picture, say: the addresses are the car's again */
           u32 at = aside.reg[j] & ~15u;
           if (!ours(at)) { again = 1; if (in_window(at, p[i].bytes, window_lo, window_hi)) aside.note[1 + j] = aside.was[j] = at; }
         }
-        if (again) { aside.note[3] = aside.was[0] ^ aside.was[1]; aside.again++; LOG("[screen] the car has set the layer up again: %x, %x", aside.was[0], aside.was[1]); }
+        if (again) {
+          aside.note[3] = aside.was[0] ^ aside.was[1]; aside.again++; aside_reset++;
+          if (aside.again <= 5 || aside.again % 100 == 0) LOG("[screen] the car has set the layer up again: %x, %x (%u times since it was led aside)", aside.was[0], aside.was[1], aside.again);
+        }
         if (before[i] != 1u + (u32)p[i].shown) { before[i] = 1u + (u32)p[i].shown; changed++; }      /* unseen now */
-        if (shown == number && !again && !(p[i].hidden && aside.shows < 20)) continue;
+        if (shown == number && !(p[i].hidden && aside.shows < 20)) {
+          if (again) { u32 at = aside.at + (aside.slot ? aside.room : 0); lead(aside.reg, at, at); aside.led = GetTickCount(); }      /* the picture is still there, in the memory that the car does not draw in: only the layer is led back, no copy */
+          continue;
+        }
         u32 s = GetTickCount();
         if (!make_ready(&p[i])) continue;
         aside_show(&p[i]);
@@ -837,7 +861,8 @@ static void draw_loop(int *end)
       u32 now = p[i].at + (u32)p[i].shown;
       int flipped = before[i] != now;
       if (flipped) { before[i] = now; changed++; }
-      if (!flipped && buffer[b].stamp == number) {
+      int mine = ready_plane != i || ready_number != number || ours_still(&p[i], buffer[p[i].shown && c >= 0 ? c : b].va);      /* not led aside: if the car painted over it, it is drawn again at once, not at the next change */
+      if (!flipped && buffer[b].stamp == number && mine) {
         static u32 looked;
         if (t - looked >= 1000) { looked = t; check_back(&p[i], buffer[p[i].shown && c >= 0 ? c : b].va, "a second later"); }
         continue;
@@ -849,6 +874,7 @@ static void draw_loop(int *end)
         ready_plane = i; ready_number = number;
       }
       int other = c >= 0 && p[i].shown;                /* the one on show first */
+      repainted += buffer[b].stamp == number && !flipped;
       go_over(&p[i], buffer[other ? c : b].va);
       if (c >= 0) go_over(&p[i], buffer[other ? b : c].va);
       check_back(&p[i], buffer[other ? c : b].va, "written");
@@ -859,7 +885,7 @@ static void draw_loop(int *end)
     Sleep(10);
   }
   put_back();
-  LOG("[dim] over: drawn %u times in %u ms, the car's own picture changed %u times in %u ms; looked back %u times, ours %u, another %u", drawn, spent, changed, GetTickCount() - began, checks, same, over);
+  LOG("[dim] over: drawn %u times in %u ms, the car's own picture changed %u times in %u ms; looked back %u times, ours %u, another %u; led aside: the car set the layer up again %u times; not led aside: painted over and drawn again %u times", drawn, spent, changed, GetTickCount() - began, checks, same, over, aside_reset, repainted);
 }
 
 /* ---- DIM_PROBE: reads only ---- */

@@ -375,8 +375,10 @@ static int look(void)                                  /* 0: DiPO.exe is not the
   is.session = word(SESSION); is.status = word(STATUS); is.owner = is.screen ? word(is.screen + 0x1C) : 0;
   peek(STREAM, &stream, 1); is.stream = stream;
   if (guarded && !is.stream && (player_gets == ALL || !*guarded)) player_gets = FIRST;
-  if (told[0] != is.session || told[1] != is.status || told[2] != is.owner || told[3] != is.stream)
+  if (told[0] != is.session || told[1] != is.status || told[2] != is.owner || told[3] != is.stream) {
     LOG("[car] iPhone %u, on the screen %u, owner %u, stream %u", told[0] = is.session, told[1] = is.status, told[2] = is.owner, told[3] = is.stream);
+    log_sync();                                        /* who has the screen is what a car's log is wanted for: the camera, the PDC, the unit's own CarPlay page. Only on a change */
+  }
   int phone = is.session == 3 || is.session == 4;
   if (!phone) plane_off = 0;                           /* the next iPhone may use the car's decoder again */
   static int refused;                                  /* then the page says that it is out of reach */
@@ -488,6 +490,22 @@ static void give_back(void)
   if (is.status != said) return;                       /* the menu has done it */
   poke(ASK, &no, 1);                                   /* if it has not asked yet, it must not: the phone's answer would bring up the unit's own CarPlay */
   if (is.owner >= unit->phone) car_takes();
+}
+
+/* After the camera or the PDC the car may be on its own CarPlay page (DiPO.exe switches to it after a cover), which is black: its player was ended for our picture, and our
+ * picture and the page fought over the one video plane. The page is left the way give_back() leaves it: the menu is told that something else is on the screen, which ends
+ * it, and the display's mode that is there afterwards counts as the car's own. Then take() asks the phone for its screen as for any start. */
+static void leave_native(void)
+{
+  LOG("[car] after the camera: the menu says %u (CarPlay), the screen's owner is %u: the car's own CarPlay page is up, not ours. The car is made to leave it, and the phone is asked again", is.status, is.owner);
+  log_sync();
+  poke(ASK, &no, 1);                                   /* DiPO.exe has not to ask the phone for it meanwhile */
+  int ok = car_takes();
+  Sleep(300);                                          /* SHORTCUT: how long the page takes to go is a guess; the next look at the display (graph30) says if it is not enough */
+  is.status = word(STATUS); is.owner = is.screen ? word(is.screen + 0x1C) : 0;
+  graph30_anew();                                      /* the mode that is there now is the car's own */
+  LOG("[car] the car has %sleft its CarPlay page: the menu says %u, owner %u", ok ? "" : "not (said, but not taken in) ", is.status, is.owner);
+  log_sync();
 }
 
 /* ---- the ring. A record is its length, the data, and zeros up to a multiple of 4; it goes on at the start of the data where it does not
@@ -704,7 +722,7 @@ static u32 free_memory(void)                           /* in MB, of the whole un
 
 /* ---- the full size is set as soon as the unit has started the app, as the iPhone connects at about the same time. data\\full-try is there for
  * the first minute of that: if a start finds it, the last one ended badly, and this one leaves the size alone. ---- */
-enum { SETTLE_MS = 60000, OPENING_MOST_MS = 30000 };        /* OPENING_MOST_MS: how long the car's filters may take to join without a picture being overdue */
+enum { SETTLE_MS = 60000, OPENING_MOST_MS = 30000, NATIVE_MS = 1500 };        /* OPENING_MOST_MS: how long the car's filters may take to join without a picture being overdue */
 static u32 trying;                                     /* since when; 0: not */
 static const wchar_t *kept(const wchar_t *name) { static wchar_t w[2][300]; static int i; i ^= 1; wsprintfW(w[i], L"%s%s", g_data, name); return w[i]; }
 static int there(const wchar_t *name) { return GetFileAttributesW(kept(name)) != 0xFFFFFFFFu; }
@@ -741,8 +759,8 @@ static void end_live(int how)
 
 static DWORD worker(void *unused)
 {
-  u32 looked = 0, listed = 0, changed = 0, since = 0, tries = 0, decoded = 0, decoded_at = 0, given = 0, reported = 0, asked_at = 0;
-  int ready = 0, state = 0;
+  u32 looked = 0, listed = 0, changed = 0, since = 0, tries = 0, decoded = 0, decoded_at = 0, given = 0, reported = 0, asked_at = 0, native_at = 0;
+  int ready = 0, state = 0, was_covered = 0, after_cover = 0;      /* after_cover: the display has been given back, and the screen is to be taken again: sooner than for an out-of-date page */
   (void)unused;
   touch_stack(8);
   for (;; Sleep(ready ? 4 : 100)) {
@@ -798,13 +816,26 @@ static DWORD worker(void *unused)
 
     if (taken && is.status != said) {                  /* the menu shows something else: a call, the camera, a message. It has taken the screen back itself */
       LOG("[car] the menu now says %u, it said %u", is.status, said);
+      log_sync();
       taken = 0; tries = 0; changed = now;
       if (carplay_plane) { plane_stop(); carplay_w = 0; carplay_live = LIVE_ASKED; }      /* the picture is away before the camera comes, and new filters are made for it afterwards */
     }
     int covered = carplay_plane && graph30_covered();      /* the camera, though the menu may say nothing of it: nothing is asked of the phone or the menu meanwhile */
+    if (covered && !taken && is.status == SAID_CARPLAY) {      /* but the menu says CarPlay and nothing of ours is up: that is the car's own page, whose mode graph30 takes for a camera's. Seen for a moment, it may be the menu's own call */
+      if (!native_at) native_at = now | 1;
+      else if (now - native_at > NATIVE_MS) { graph30_uncover(); covered = graph30_covered(); if (!covered) { after_cover = 1; changed = now - 1000; } }
+    } else native_at = 0;
+    if (covered != was_covered) {                      /* the camera or the PDC comes, and goes: in the log as it happens, and on the disk */
+      LOG("[car] the display %s: the menu says %u, the screen's owner is %u", covered ? "is taken by something else (the camera, say)" : "is given back", is.status, is.owner);
+      log_sync();
+      if (!covered && !taken) after_cover = 1;
+      was_covered = covered;
+    }
     if (covered) changed = now;
-    /* if the menu said "CarPlay" last and this page is there all the same for three seconds, that is out of date */
-    if (!taken && (is.status == SAID_MEDIA || is.status == SAID_OTHER ? now - changed > 500 : is.status == SAID_CARPLAY && now - changed > 3000)) {
+    /* if the menu said "CarPlay" last and this page is there all the same for three seconds, that is out of date; after a camera it is the car's own page, and half a second is enough */
+    if (!taken && (is.status == SAID_MEDIA || is.status == SAID_OTHER ? now - changed > 500 : is.status == SAID_CARPLAY && now - changed > (after_cover ? 500u : 3000u))) {
+      if (after_cover && is.status == SAID_CARPLAY) leave_native();
+      after_cover = 0;
       if (tries++ >= 3 || !take()) { LOGE("[car] given up after %u tries", tries); int how = tries > 3 ? LIVE_NO_PICTURE : LIVE_NO_ANSWER; wanted = 0; state = 0; end_live(how); continue; }
       since = decoded_at = asked_at = GetTickCount(); decoded = video_pictures; need_key = 1; lost = 0; given = count.pictures;
       pq_clear(&waiting_pictures);                     /* what came while the screen was given back is of the old stream */

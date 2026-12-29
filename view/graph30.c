@@ -85,12 +85,22 @@ static volatile int state, quit;
  * OFF -> RISING -> UP -> LEAVING -> OFF; from all to COVERED; COVERED -> OFF in graph30_tidy(). */
 enum { OFF, RISING, UP, LEAVING, COVERED };
 static volatile int display;
+/* A change of the display is the moment that a car's log is most wanted (the camera, the PDC) and the moment that the unit may do something that ends the program: the line is
+ * on the disk soon. Not here, as this is often called with the renderer's lock held and from Qt's thread: sync_wanted says that the graph thread or graph30_tidy is to do it */
+static volatile int sync_wanted;
 static void display_to(int next)
 {
   static const char *const names[] = { "off", "rising", "up", "leaving", "covered" };
   if (next == display) return;
   LOG("[graph] the display: %s -> %s", names[display], names[next]);
   display = next;
+  sync_wanted = 1;
+}
+static void sync_now(void)                             /* a thread that holds no lock and is not Qt's */
+{
+  if (!sync_wanted) return;
+  sync_wanted = 0;
+  log_sync();
 }
 static int ours(void) { return display == RISING || display == UP || display == LEAVING; }      /* the mode is ours, or may be */
 /* And the filters, on the graph thread only: JOINED, RUNNING, PARTED (let go while something else has the display; new ones have to be made) */
@@ -852,11 +862,27 @@ static int show(int old)
  * put back from here. Any thread but Qt's, now and then. */
 void graph30_tidy(void)
 {
-  if (display != COVERED) return;
+  if (display != COVERED) { sync_now(); return; }
   int m = plane_mode();
   if ((m != mode && m != PLANE_MODE) || !take(pm, 150)) return;
   if (display == COVERED) { plane_hide(mode); LOG("[graph] the display is in mode %d again: what was left of the picture %s", m, display == COVERED ? "stays for now" : "is taken away"); }
   ReleaseMutex(pm);
+  sync_now();
+}
+/* The display is in a mode that is not the old one, ours or a camera's, and graph30_tidy waits for the old one for as long as that is so. When the camera has gone the car may be on
+ * its own CarPlay page (DiPO.exe switches to it after a cover): a third mode, which would be waited for for ever, with that page black as nothing decodes for it. carplay.c knows
+ * from the menu that it is that page and says so: it is not the camera's, what was left of the picture goes, and the mode that is there is left to the car. Any thread but Qt's. */
+void graph30_uncover(void)
+{
+  if (display != COVERED || !pm || !take(pm, 150)) return;
+  int m = plane_mode();
+  if (display == COVERED && m >= 0 && m != PLANE_MODE) {
+    /* SHORTCUT: the one video surface is hidden as it is after a camera, though it may be the car's own page's: a guess that nothing of that page is lost, as it is black without a decoder; a car's log says */
+    LOG("[graph] the display is in mode %d, and the car says that it is its own CarPlay page, not the camera: what was left of the picture goes", m);
+    plane_hide(m);
+  }
+  ReleaseMutex(pm);
+  sync_now();
 }
 /* The filters are let go while something else has the display. Kept ones refused the pictures afterwards, eight times of eighteen in aaayd's car, and
  * new ones took them every time. Nothing is joined again here: once the old mode is back graph30_wants_key says so, and carplay.c begins anew. */
@@ -883,7 +909,7 @@ static void watch(u32 t)
   fail("pictures go into the decoder and none comes out", 0);
 }
 /* each round of the graph thread: is the picture wanted, may it be up, and is the display still ours */
-static void guard(void)
+static void guard_round(void)
 {
   static u32 looked;
   u32 t = GetTickCount();
@@ -894,13 +920,13 @@ static void guard(void)
   looked = t;
   m = plane_mode();
   if (ours()) {
-    if (m != PLANE_MODE) { LOG("[graph] the display went to mode %d: the picture steps aside", m); hide(); part(m); }
+    if (m != PLANE_MODE) { LOG("[graph] the display went to mode %d: the picture steps aside", m); sync_wanted = 1; hide(); part(m); }
     else watch(t);
     return;
   }
   if (s != G30_READY && s != G30_PICTURE) return;
   if (m < 0 || m == PLANE_MODE || m == FILM_MODE || m != mode) {
-    if (waits != m) { waits = m; LOG("[graph] the display is in mode %d, which is another's: the picture waits", m); }
+    if (waits != m) { waits = m; LOG("[graph] the display is in mode %d, which is another's: the picture waits", m); sync_wanted = 1; }
     return;
   }
   waits = NOBODY;
@@ -910,6 +936,7 @@ static void guard(void)
   show(m);
   if (!want_w) hide();
 }
+static void guard(void) { guard_round(); sync_now(); }
 int graph30_wants_key(void)
 {
   u32 t = GetTickCount();

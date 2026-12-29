@@ -5,7 +5,7 @@
 #include "graph30.h"
 
 enum { BOX_AT = 0x71000000 };
-enum { OPEN = 1, GIVE, CLOSE, STATE, SHOWN, ALONE, WAITING, ROOM, WANTS_KEY, PLACE, TIDY, COVERED, CHECK, END, EXPECT, ANEW, PICTURE };      /* as in Plane.CALLS */
+enum { OPEN = 1, GIVE, CLOSE, STATE, SHOWN, ALONE, WAITING, ROOM, WANTS_KEY, PLACE, TIDY, COVERED, CHECK, END, EXPECT, ANEW, PICTURE, UNCOVER };      /* as in Plane.CALLS */
 typedef struct { int answer, a[6], what; } box;
 
 static int ask(int what, int a, int b, int c, int d, int e, int f)
@@ -28,6 +28,7 @@ int graph30_wants_key(void) { return ask(WANTS_KEY, 0, 0, 0, 0, 0, 0); }
 void graph30_place(int x, int y, int w, int h) { ask(PLACE, x, y, w, h, 0, 0); }
 void graph30_tidy(void) { ask(TIDY, 0, 0, 0, 0, 0, 0); }
 int graph30_covered(void) { return ask(COVERED, 0, 0, 0, 0, 0, 0); }
+void graph30_uncover(void) { ask(UNCOVER, 0, 0, 0, 0, 0, 0); }
 void graph30_check(void) { ask(CHECK, 0, 0, 0, 0, 0, 0); }
 int graph30_end(void) { return ask(END, 0, 0, 0, 0, 0, 0); }
 void graph30_expect(int w, int h) { ask(EXPECT, w, h, 0, 0, 0, 0); }

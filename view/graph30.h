@@ -32,6 +32,7 @@ typedef struct { unsigned address, number; int w, h, from, coded_w, coded_h; } g
 int graph30_picture(g30_picture *out);
 
 void graph30_tidy(void);                               /* now and then: hides what had to be left up while the camera had the display. Not Qt's thread */
+void graph30_uncover(void);                            /* the display is in a mode that is the car's own CarPlay page, not the camera's, as the menu says: it is no longer waited for as the camera's. Not Qt's thread */
 void graph30_anew(void);                               /* CarPlay is asked for from the beginning: the mode that the display has now is the car's own */
 int graph30_covered(void);                             /* 1: something else has taken the display from the picture, the camera for one. Until graph30_tidy sees it given back */
 int graph30_rows(void);                                /* how many rows of the place the picture fills, from its top; 0: none is open */
