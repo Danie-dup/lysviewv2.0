@@ -47,6 +47,15 @@ extern HANDLE carplay_dipo_handle(void);                /* the real process hand
 enum { UI_AT = 0x3B644 };                              /* dipo_command_request_ui's RVA in DipoClient.dll (dipoclient-map.md: PE export table, [V]) */
 enum { SECOND_ASK_MS = 20000 };                        /* the plan's own number: give the iPhone 20 s after a connection to ask for 111 */
 enum { MEM_COMMIT_RESERVE = 0x3000, PAGE_RWX = 0x40, PAGE_RX = 0x20, MEM_RELEASE = 0x8000 };
+enum { DONT_RESOLVE_DLL_REFERENCES = 1 };              /* a plain, long-standing Win32 value, not a WinCE-specific guess */
+/* SHORTCUT: LOCKFLAG_QUERY_ONLY's own number was not found in any coredll header or doc reachable this session - only that LockPages
+ * exists, that its shape is (addr, bytes, &pfn, fOptions), and that real WinCE drivers call it as LockPages(addr, n, &pfn, LOCKFLAG_READ
+ * | LOCKFLAG_WRITE) with READ=2, WRITE=1 (a driver forum post, cross-checked against the public KINX_PFN_SHIFT symbol this file also
+ * uses). 4 continues that same bit upward. If the next car log shows LockPages pinning the page rather than only reading its PFN,
+ * unlock_pages() right below still lets it go either way; the ceiling is a wrong flag, not a wrong call. Upgrade path: a real CE 7
+ * pkfuncs.h, or DaVinci-dump the actual effect and adjust this one number. */
+enum { LOCKFLAG_QUERY_ONLY = 0x0004 };
+enum { ALIAS_PAGE = 4096, ALIAS_MAX = 64 };            /* a page, as the rest of display.c already assumes everywhere (no UserKInfo[KINX_PFN_SHIFT] read); the largest single poke_code() write (the 12-word thunk table) */
 
 static int peek(u32 at, void *to, u32 n) { return carplay_dipo_peek(at, to, n); }
 static int poke(u32 at, const void *from, u32 n) { return carplay_dipo_poke(at, from, n); }
@@ -162,16 +171,74 @@ static int tools(void)
   return virtual_alloc && virtual_free && virtual_protect && flush_cache;
 }
 
+/* ---- the second way to write a patch word (task-1.3.1.md): DipoClient.dll's own code pages are shared and read-only on this unit
+ * (VirtualProtectEx fails with error 87, ERROR_INVALID_PARAMETER, seen on the car), so instead of making DiPO.exe's mapping writable,
+ * this maps the *physical* page the code already lives on and writes through that: LoadLibraryExW(DONT_RESOLVE_DLL_REFERENCES) loads
+ * the same DipoClient.dll into this process without running its DllMain (CarPlay+ never calls into it), which gives a local virtual
+ * address on the same shared physical page the car's DiPO.exe already has mapped; LockPages(LOCKFLAG_QUERY_ONLY) on that local address
+ * reads its physical page number without needing to lock anything; display.c's own PhysicalMemory.dll mapping (display_phys_map, the
+ * same one display.c reads the renderer's layers through) opens that physical page a second time, writable, for the one word this
+ * file already checked. Nothing is trusted until ReadProcessMemory on DiPO.exe shows the write landed there too - that is the only
+ * real proof the two mappings are the same page, not merely two processes with identical bytes. ---- */
+static HANDLE (*load_library_ex)(const wchar_t *, HANDLE, u32);
+static int (*lock_pages)(void *, u32, u32 *, int);
+static int (*unlock_pages)(void *, u32);
+static HANDLE alias_lib;                               /* this process's own mapping of DipoClient.dll; 0: not opened yet */
+static int alias_said;                                  /* logged once, ever: which path is actually in use on this unit */
+
+static int alias_tools(void)
+{
+  if (load_library_ex) return 1;
+  HANDLE core = dll_load("coredll.dll");
+  load_library_ex = dll_function(core, "LoadLibraryExW");
+  lock_pages = dll_function(core, "LockPages");
+  unlock_pages = dll_function(core, "UnlockPages");
+  return load_library_ex && lock_pages;                /* unlock_pages is best effort: its only job is to undo a lock this flag may not even take */
+}
+
+static int alias_poke(HANDLE dipo, u32 at, const void *from, u32 n)
+{
+  u8 have[ALIAS_MAX], want[ALIAS_MAX], back[ALIAS_MAX];
+  (void)dipo;                                           /* the alias path never touches DiPO.exe directly - only ReadProcessMemory, through peek(), proves it landed there */
+  if (n > ALIAS_MAX) return 0;
+  if (!alias_tools()) { LOGE("[second] no physical-alias path either: LockPages is not in coredll.dll"); return 0; }
+  if (!alias_lib && !(alias_lib = load_library_ex(L"DipoClient.dll", 0, DONT_RESOLVE_DLL_REFERENCES))) {
+    LOGE("[second] DipoClient.dll cannot be mapped into this process either, error %u", GetLastError());
+    return 0;
+  }
+  u32 local = (u32)(size_t)alias_lib + (at - lib);       /* the same RVA, read straight out of our own process - no ReadProcessMemory needed here */
+  if ((local & (ALIAS_PAGE - 1)) + n > ALIAS_PAGE) { LOGE("[second] %x crosses a page: the alias path is not written for that", at); return 0; }
+  if (!peek(at, want, n)) return 0;
+  memcpy(have, (const void *)(size_t)local, n);
+  if (memcmp(have, want, n)) { LOGE("[second] %x reads differently in this process: not the same page, giving up", at); return 0; }
+  u32 page = local & ~(ALIAS_PAGE - 1), pfn = 0;
+  if (!lock_pages((void *)(size_t)page, ALIAS_PAGE, &pfn, LOCKFLAG_QUERY_ONLY)) { LOGE("[second] LockPages on %x failed, error %u", page, GetLastError()); return 0; }
+  u8 *alias = display_phys_map(pfn * ALIAS_PAGE, ALIAS_PAGE);
+  int ok = 0;
+  if (alias) {
+    memcpy(alias + (local & (ALIAS_PAGE - 1)), from, n);
+    display_phys_unmap(alias);
+    ok = peek(at, back, n) && !memcmp(back, from, n);    /* the only proof this was really DiPO.exe's page: it shows the write too */
+  }
+  if (unlock_pages) unlock_pages((void *)(size_t)page, ALIAS_PAGE);
+  if (!ok) { LOGE("[second] the alias write at %x did not reach DiPO.exe: not the same physical page", at); return 0; }
+  if (!alias_said) { alias_said = 1; LOG("[second] writing through the physical alias (LockPages + PhysicalMemory.dll), not VirtualProtectEx"); }
+  return 1;
+}
+
 /* WriteProcessMemory into DipoClient.dll's own pages needs them writable first - unlike every other poke() in this codebase, which
  * only ever touches heap/data the unit's own code already treats as read-write. */
 static int poke_code(HANDLE dipo, u32 at, const void *from, u32 n)
 {
   u32 old = 0;
-  if (!virtual_protect(dipo, (void *)(size_t)at, n, PAGE_RWX, &old)) { LOGE("[second] %x cannot be made writable, error %u", at, GetLastError()); return 0; }
-  int ok = poke(at, from, n);
-  virtual_protect(dipo, (void *)(size_t)at, n, old, &old);
-  if (ok) flush_cache(dipo, (void *)(size_t)at, n);
-  return ok;
+  if (virtual_protect(dipo, (void *)(size_t)at, n, PAGE_RWX, &old)) {
+    int ok = poke(at, from, n);
+    virtual_protect(dipo, (void *)(size_t)at, n, old, &old);
+    if (ok) flush_cache(dipo, (void *)(size_t)at, n);
+    return ok;
+  }
+  LOGE("[second] %x cannot be made writable, error %u", at, GetLastError());
+  return alias_poke(dipo, at, from, n);
 }
 
 static u32 branch_word(u32 opcode_base, u32 site_va, u32 target_va)      /* opcode_base: 0xEB000000 bl, 0xEA000000 b, 0x1A000000 bne - all PC-relative, no .reloc entry needed */
@@ -202,7 +269,9 @@ static int install(HANDLE dipo)
   }
   lib = new_lib;
   if (!known()) return 0;
-  if (!tools()) { LOGE("[second] VirtualAllocEx's family is not all there"); return 0; }
+  /* from here on this really is the studied IHU 3.0's DipoClient.dll: any failure below is the write itself failing, not "not ready
+   * yet", so it earns the caller's one-try-per-process gate instead of a quiet retry every 2 s */
+  if (!tools()) { LOGE("[second] VirtualAllocEx's family is not all there"); return -1; }
 
   HANDLE core = dll_load("coredll.dll"), ws = dll_load("ws2.dll");
   u32 does[SECOND_DOES];
@@ -214,14 +283,14 @@ static int install(HANDLE dipo)
   does[SECOND_DOES_THREAD] = (u32)dll_function(core, "CreateThread");
   does[SECOND_DOES_WAIT] = (u32)dll_function(core, "WaitForSingleObject");
   does[SECOND_DOES_CLOSE] = (u32)dll_function(core, "CloseHandle");
-  for (int i = 0; i < SECOND_DOES; i++) if (!does[i]) { LOGE("[second] a function it needs is missing"); return 0; }
+  for (int i = 0; i < SECOND_DOES; i++) if (!does[i]) { LOGE("[second] a function it needs is missing"); return -1; }
 
   u32 from = (u32)second_h1_begin & ~1u, code = ((u32)second_h1_end & ~1u) - from;
   u32 data = (sizeof(second30) + 15) & ~15u, front = (data + code + 4095) & ~4095u, all = front + SECOND_ROOM + SECOND_RING;
   u8 *mine = ihu_alloc(front), *back = ihu_alloc(front);
-  if (!mine || !back) { if (mine) ihu_free(mine); if (back) ihu_free(back); return 0; }
+  if (!mine || !back) { if (mine) ihu_free(mine); if (back) ihu_free(back); return -1; }
   u32 at = (u32)(size_t)virtual_alloc(dipo, 0, all, MEM_COMMIT_RESERVE, PAGE_RWX);
-  if (!at) { LOGE("[second] no memory in DiPO.exe, error %u", GetLastError()); ihu_free(mine); ihu_free(back); return 0; }
+  if (!at) { LOGE("[second] no memory in DiPO.exe, error %u", GetLastError()); ihu_free(mine); ihu_free(back); return -1; }
 
   second30 *p = (second30 *)(void *)mine;
   memset(mine, 0, data);
@@ -241,17 +310,17 @@ static int install(HANDLE dipo)
     LOGE("[second] it did not arrive whole");
     virtual_free(dipo, (void *)(size_t)at, 0, MEM_RELEASE);
     ihu_free(mine); ihu_free(back);
-    return 0;
+    return -1;
   }
   flush_cache(dipo, (void *)(size_t)at, front);
   ihu_free(mine); ihu_free(back);
 
   u32 tail = lib + S30_FREE_TAIL, zero[S30_FREE_TAIL_BYTES / 4];
-  if (!peek(tail, zero, sizeof zero)) { virtual_free(dipo, (void *)(size_t)at, 0, MEM_RELEASE); return 0; }
+  if (!peek(tail, zero, sizeof zero)) { virtual_free(dipo, (void *)(size_t)at, 0, MEM_RELEASE); return -1; }
   for (unsigned i = 0; i < sizeof zero / sizeof *zero; i++) if (zero[i]) {
     LOGE("[second] the free space at %x is not empty: another program is there, or this build differs", tail);
     virtual_free(dipo, (void *)(size_t)at, 0, MEM_RELEASE);
-    return 0;
+    return -1;
   }
   {
     u32 thunk[12] = {
@@ -259,14 +328,16 @@ static int install(HANDLE dipo)
       S30_THUNK_LDR_R12, S30_THUNK_LDR_PC, at, h2 | 1,
       S30_THUNK_LDR_R12, S30_THUNK_LDR_PC, at, h4 | 1,
     };
-    if (!poke_code(dipo, tail, thunk, sizeof thunk) ||
+    int wrote = poke_code(dipo, tail, thunk, sizeof thunk);
+    if (wrote) file_mark(L"second-try", 1);             /* only now has a byte of DipoClient.dll actually changed - not at connection, and not for an attempt that wrote nothing */
+    if (!wrote ||
         !patch_one(dipo, lib + S30_HOOK1_SITE, S30_HOOK1_WORD, 0xEB000000u, tail) ||
         !patch_one(dipo, lib + S30_HOOK2_SITE, S30_HOOK2_WORD, 0xEA000000u, tail + 16) ||
         !patch_one(dipo, lib + S30_HOOK4_SITE, S30_HOOK4_WORD, 0x1A000000u, tail + 32)) {
       memset(thunk, 0, sizeof thunk);
       poke_code(dipo, tail, thunk, sizeof thunk);       /* best effort: any site that did get patched is reverted by the caller giving up on `there` ever being set */
       virtual_free(dipo, (void *)(size_t)at, 0, MEM_RELEASE);
-      return 0;
+      return -1;                                        /* if `wrote` was true, the mark is left in place: something may still be sitting in the DLL */
     }
   }
   there = at; ring_at = (u32)(size_t)p->ring; patched = 1;
@@ -289,6 +360,7 @@ static void uninstall(HANDLE dipo)
     u32 zero[12] = { 0 };
     poke_code(dipo, lib + S30_FREE_TAIL, zero, sizeof zero);
     patched = 0;
+    file_mark(L"second-try", 0);                        /* all three are written back: the mark that would strike a crash mid-patch no longer applies */
     LOG("[second] the three patches are put back");
   }
   if (there && tools()) virtual_free(dipo, (void *)(size_t)there, 0, MEM_RELEASE);
@@ -422,6 +494,7 @@ static void second_beat(void)
 {
   static u32 looked, install_tried;
   static int on_now;
+  static HANDLE tried_for;                              /* a DiPO.exe that already refused the write once: no retry until a new one opens (no 2 s spam) */
   u32 now = GetTickCount();
   crash_check_once();
 
@@ -437,10 +510,14 @@ static void second_beat(void)
 
   if (!phone && phone_was) stop_decoding("the iPhone is gone");
   if (!phone && phone_was && there) uninstall(dipo);    /* the plan's rule: only between connections */
-  if (phone && !phone_was) { connected_since = now | 1; file_mark(L"second-try", owner_on != 0); frames = 0; at_ring = 0; over = 0; told_wait = 0; }
+  if (phone && !phone_was) { connected_since = now | 1; frames = 0; at_ring = 0; over = 0; told_wait = 0; }      /* the crash mark itself is now set in install(), right before the first word changes */
   phone_was = phone;
 
-  if (owner_on && phone && !there && (!install_tried || now - install_tried > 2000)) { install_tried = now; install(dipo); on_now = 1; }
+  if (owner_on && phone && !there && dipo != tried_for && (!install_tried || now - install_tried > 2000)) {
+    install_tried = now;
+    int r = install(dipo);
+    if (r > 0) on_now = 1; else if (r < 0) tried_for = dipo;      /* the write itself failed: one try is enough for this DiPO.exe */
+  }
   if (!owner_on && there && !phone) uninstall(dipo);
   if (!owner_on) stop_decoding("the setting is off");
   if (there && patched && owner_on != on_now) { u32 v = (u32)owner_on; on_now = owner_on; poke(there + __builtin_offsetof(second30, on), &v, 4); }

@@ -61,6 +61,11 @@ static void unmap(u8 *va)
   library(memory, 2, where, sizeof where, 0, 0, 0);
 }
 
+/* ---- for second30.c's physical-alias patch path (task-1.3.1.md): the same PhysicalMemory.dll mapping this file already opens to
+ * read the renderer's layers, reused instead of reimplemented. Unlike every other use in this file, the caller writes through it. ---- */
+u8 *display_phys_map(u32 at, u32 bytes) { return memory_open() ? map(at, bytes) : 0; }
+void display_phys_unmap(u8 *va) { unmap(va); }
+
 /* ---- which chip, and is it clocked ---- */
 static const du_chip *chip;
 static u32 prr, stopped, window_lo, window_hi;         /* window: where a layer's picture may be */

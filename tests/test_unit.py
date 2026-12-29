@@ -20,7 +20,7 @@ STORIES = ["show", "small", "menu", "jam", "silent", "nothing", "gone", "stale",
 STORIES += [s + "@3.0" for s in STORIES] + ["soft@3.0", "hurt@3.0", "lag@3.0", "late@3.0", "slow", "slow@3.0", "race", "race@3.0", "race2@3.0", "quick", "quick@3.0", "steady@3.0"]
 PLANE_STORIES = ["plane", "covered", "coveredlong", "notjoined", "nokey", "opening", "playerless", "planecpu", "planebroken", "planedim", "planeprobe", "planeguide", "planeidle", "planesum"]      # the car's own decoder, on a 3.0 that has no libomxr_core.dll
 STORIES += [s + "@3.0" for s in PLANE_STORIES]              # the same with the other known unit, and its own: no decoder library
-SECOND_STORIES = ["second", "secondbad"]                     # CarPlay+ 1.3.0's second screen (view/second30.c): IHU 3.0 only
+SECOND_STORIES = ["second", "secondbad", "secondalias", "secondaliasbad"]     # CarPlay+ 1.3.0's second screen (view/second30.c): IHU 3.0 only
 STORIES += [s + "@3.0" for s in SECOND_STORIES]
 OWN_STORIES = ["ownpicture", "ownguard", "ownprocessor"]      # stage 3: the iPhone's own picture decoded by video.c while the car's decoder shows the main one (the driver display has a chip, and DiPO.exe has a fake DipoClient.dll)
 STORIES += [s + "@3.0" for s in OWN_STORIES]
@@ -36,7 +36,7 @@ from unicorn.arm_const import *  # noqa: E402, F403
 (STORY, _, MODEL), VERBOSE = sys.argv[1].partition("@"), "-v" in sys.argv
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PLANE = STORY in PLANE_STORIES or STORY in OWN_STORIES
-DIM_STORIES = ("planedim", "planeprobe", "planeguide", "planeidle", "planesum") + tuple(OWN_STORIES)      # the driver display has the unit's memory and a chip (Phys)
+DIM_STORIES = ("planedim", "planeprobe", "planeguide", "planeidle", "planesum", "secondalias", "secondaliasbad") + tuple(OWN_STORIES)      # the driver display has the unit's memory and a chip (Phys)
 PKG = os.path.join(ROOT, "build", "fake30" if PLANE else "", "pkg")
 UNIT = os.path.join(ROOT, "build", "test", sys.argv[1])
 HOME = "\\HDD3\\Qt\\0x000000B9\\"
@@ -344,15 +344,34 @@ def on_call(_uc, at, _size, _):
     elif n == "ReadProcessMemory":
         a, size = arg(1), arg(3)
         assert files[arg(0)] == "DiPO.exe"
-        if Car.lives and Car.LOW <= a and a + size <= Car.HIGH: uc.mem_write(arg(2), bytes(Car.mem[a:a + size])); w32(arg(4), size); r = 1
+        if Alias.covers(a): uc.mem_write(arg(2), bytes(uc.mem_read(Alias.AT + (a - Car.SECOND_LIB), size))); w32(arg(4), size); r = 1
+        elif Car.lives and Car.LOW <= a and a + size <= Car.HIGH: uc.mem_write(arg(2), bytes(Car.mem[a:a + size])); w32(arg(4), size); r = 1
     elif n == "WriteProcessMemory":
         a, size = arg(1), arg(3); assert files[arg(0)] == "DiPO.exe"
         assert a >= (0xB8000 if MODEL else 0xC0000), "it writes into the code: %x" % a
-        if Car.lives and STORY != "refused": Car.mem[a:a + size] = uc.mem_read(arg(2), size); Car.written.append((a, size)); w32(arg(4), size); r = 1
+        if Car.lives and STORY != "refused":
+            data = bytes(uc.mem_read(arg(2), size))
+            Car.mem[a:a + size] = data
+            if Alias.covers(a): uc.mem_write(Alias.AT + (a - Car.SECOND_LIB), data)      # the same page ReadProcessMemory now reads back
+            Car.written.append((a, size)); w32(arg(4), size); r = 1
     elif n == "VirtualAllocEx": assert files[arg(0)] == "DiPO.exe"; r = Car.SECOND_AT      # view/second30.c's one block; one story installs it at most once
-    elif n == "VirtualProtectEx": assert files[arg(0)] == "DiPO.exe"; w32(arg(4), 0x20); r = 1      # old protection PAGE_EXECUTE_READ: this stand-in does not enforce page protection either way
+    elif n == "VirtualProtectEx":
+        assert files[arg(0)] == "DiPO.exe"
+        if STORY in ("secondalias", "secondaliasbad"): r, last_error = 0, 87      # error 87, ERROR_INVALID_PARAMETER: what the car's run actually showed for a shared, read-only code page
+        else: w32(arg(4), 0x20); r = 1      # old protection PAGE_EXECUTE_READ: this stand-in does not enforce page protection either way
     elif n == "VirtualFreeEx": assert files[arg(0)] == "DiPO.exe"; r = 1
     elif n == "FlushInstructionCache": assert files[arg(0)] == "DiPO.exe"; r = 1
+    elif n == "LoadLibraryExW":
+        # the physical-alias path's own local mapping of DipoClient.dll: this stand-in serves DiPO.exe's ReadProcessMemory/WriteProcessMemory for the same
+        # address range out of the very same Unicorn memory (Alias.AT, below) rather than Car.mem, which is exactly the real claim being tested - that
+        # the two mappings are one physical page, not merely two processes that happen to agree
+        r = 0 if STORY == "secondaliasbad" else Alias.open_()
+    elif n == "LockPages":
+        page, size, out, flags = arg(0), arg(1), arg(2), arg(3)
+        assert size == 4096 and flags == 0x0004, (size, flags)      # second30.c's own LOCKFLAG_QUERY_ONLY guess; this pins the number down for when a real one is confirmed
+        pfn = Alias.lock(page)
+        if pfn: w32(out, pfn); r = 1
+    elif n == "UnlockPages": r = 1
     elif n == "?NotifyTouchEvent@IPI_DiPO@@SA?AW4IPI_RESULT@@EPAKK@Z":
         assert Car.interface, "IPILib without its object: the program would end here"
         Car.name_finger(arg(0), u32(arg(1)), arg(2))
@@ -475,7 +494,7 @@ if REAL or STORY in OWN_STORIES:
 
 
 class Car:
-    LOW, HIGH, ID, RING = 0x10000, (0x400000 if STORY in ("second", "secondbad") or STORY in OWN_STORIES else 0x300000), 0x102, 0x70800
+    LOW, HIGH, ID, RING = 0x10000, (0x400000 if STORY in ("second", "secondbad", "secondalias", "secondaliasbad") or STORY in OWN_STORIES else 0x300000), 0x102, 0x70800
     CLIENT, SCREEN, INPUT, THREAD, LIST, TOLD = 0x200000, 0x201000, 0x202000, 0x203000, 0x204000, 0x205000
     # what differs between a 3.0 and a 3.2: two globals, two places in the client, and the number for "something else is on the screen"
     STATUS, GLOBALS, AT_TOLD, AT_SETTINGS, OTHER = (0xBBA60, 0xC9150, 0x24, 0x34, 4) if MODEL else (0xC2ADC, 0xD038C, 0x2C, 0x3C, 6)
@@ -1491,6 +1510,31 @@ def planeprobe():
 # install()/known()/patch_one(): nothing of second30_in.c (the code copied into DiPO.exe) ever runs here, since this stand-in, like the
 # rest of this file, never executes DiPO.exe's own instructions - it only ever answers ReadProcessMemory/WriteProcessMemory. Whether the
 # phone really gets offered, and answers, stream 111 can only be learned on a car. ----
+def marker(name): return real(HOME + "data\\" + name)      # the crash mark and its strike count (task-1.3.1.md): real files, as second30.c's own file_mark()/strikes_read() make them
+
+
+class Alias:
+    """the physical-alias patch path's own backing (task-1.3.1.md, run8's error 87): one real block of Unicorn memory standing in for
+    DipoClient.dll's shared code page, seen three ways at once as the real unit would - DiPO.exe's own copy (ReadProcessMemory /
+    WriteProcessMemory, once opened), this process's own local mapping (LoadLibraryExW), and the "physical" address
+    KernelLibIoControl hands back (identity: nothing here depends on physical and virtual actually differing)"""
+    AT, SIZE = 0x29000000, 0x44000
+    opened = False
+
+    def open_():
+        if not Alias.opened:
+            uc.mem_map(Alias.AT, Alias.SIZE)
+            Phys.pages.update(range(Alias.AT >> 12, (Alias.AT + Alias.SIZE) >> 12))      # so Phys.ensure() (KernelLibIoControl's map) does not try to map it again
+            uc.mem_write(Alias.AT, bytes(Car.mem[Car.SECOND_LIB:Car.SECOND_LIB + Alias.SIZE]))
+            Alias.opened = True
+        return Alias.AT
+
+    def lock(page):
+        return page // 4096 if Alias.opened and Alias.AT <= page < Alias.AT + Alias.SIZE else 0
+
+    def covers(a): return STORY == "secondalias" and Alias.opened and Car.SECOND_LIB <= a < Car.SECOND_LIB + Alias.SIZE
+
+
 DIPOCLIENT_WORDS = (
     (0x1BB0, (0xE1A01005, 0xE1A00004, 0xEB00416F)),          # H1 site (and the two instructions before it)
     (0x522C, (0xE1A04005,)),                                 # H2 site
@@ -1515,7 +1559,9 @@ def dipoclient_setup(bad=False):
     Car.put(0xB810C, Car.SECOND_LIB + Car.SECOND_UI_AT)
 
 
-def second_words(): return (Car.get(Car.SECOND_LIB + 0x1BB8), Car.get(Car.SECOND_LIB + 0x522C), Car.get(Car.SECOND_LIB + 0xBC70))
+def second_words():
+    def rd(a): return u32(Alias.AT + (a - Car.SECOND_LIB)) if Alias.covers(a) else Car.get(a)      # the alias path's own writes never pass through WriteProcessMemory to reach Car.mem
+    return (rd(Car.SECOND_LIB + 0x1BB8), rd(Car.SECOND_LIB + 0x522C), rd(Car.SECOND_LIB + 0xBC70))
 
 
 def branch_target(site, word):
@@ -1537,8 +1583,10 @@ def second():
     tail = Car.SECOND_LIB + 0x43670
     targets = (branch_target(Car.SECOND_LIB + 0x1BB8, h1), branch_target(Car.SECOND_LIB + 0x522C, h2), branch_target(Car.SECOND_LIB + 0xBC70, h4))
     check("H1 goes to the first thunk in the free tail, H2 to the second, H4 to the third", targets == (tail, tail + 16, tail + 32), ([hex(t) for t in targets], hex(tail)))
+    check("the crash mark went on once the first word actually changed, not at connection (task-1.3.1.md: it used to be set for nothing)", os.path.exists(marker("second-try")), marker("second-try"))
     Car.unplug(); advance(3000)
     check("unplugging puts the three words back", second_words() == (0xEB00416F, 0xE1A04005, 0x1A000035), second_words())
+    check("and the crash mark goes with them: all three are written back", not os.path.exists(marker("second-try")), marker("second-try"))
 
 
 def secondbad():
@@ -1547,6 +1595,39 @@ def secondbad():
     log = the_log()
     check("the checksum fails: it is not installed", "[second] in place" not in log and "is another one" in log, re.findall(r".*\[second\].*", log))
     check("the three sites keep their original words: the driver display's own 1.2.2 behaviour is not touched by this", second_words() == (0xEB00416F, 0xE1A04005, 0x1A000035), second_words())
+    check("and the crash mark is never set: nothing was ever going to be written", not os.path.exists(marker("second-try")), marker("second-try"))
+
+
+def secondalias():
+    """VirtualProtectEx is refused with error 87 (run8, the car's own log: a shared, read-only code page on this unit's WinCE) - the
+    physical-alias path takes over: LoadLibraryExW's own local mapping of DipoClient.dll (here, truly the same memory this stand-in
+    serves DiPO.exe's ReadProcessMemory/WriteProcessMemory from, once opened) gives LockPages a page to read the PFN of, and the write
+    through display.c's own PhysicalMemory.dll mapping really does show up when DiPO.exe's own handle reads it back - the one proof
+    second30.c insists on before it ever trusts the alias"""
+    connected(); dipoclient_setup(); press(26, 2); live(); advance(3000)
+    log = the_log()
+    check("VirtualProtectEx is refused, as the car's run showed", re.search(r"\[second\] [0-9a-f]+ cannot be made writable, error 87", log), re.findall(r".*cannot be made writable.*", log))
+    check("it is written through the alias instead, and said once", log.count("writing through the physical alias") == 1 and "[second] in place" in log, re.findall(r".*\[second\].*", log))
+    h1, h2, h4 = second_words()
+    check("the three sites no longer hold their original words", (h1, h2, h4) != (0xEB00416F, 0xE1A04005, 0x1A000035), (hex(h1), hex(h2), hex(h4)))
+    check("the crash mark is on while the alias-written patches are in", os.path.exists(marker("second-try")), marker("second-try"))
+    Car.unplug(); advance(3000)
+    check("unplugging puts the three words back through the same alias path", second_words() == (0xEB00416F, 0xE1A04005, 0x1A000035), second_words())
+    check("and the crash mark goes with them", not os.path.exists(marker("second-try")), marker("second-try"))
+
+
+def secondaliasbad():
+    """VirtualProtectEx is refused the same way, and the alias path has no DipoClient.dll to map locally either (LoadLibraryExW fails):
+    the whole unit is given up for this DiPO.exe after one attempt, not the 2 s retry spam run8 showed. (That one attempt's own
+    best-effort revert of the thunk tail, once the whole patch gives up, logs the same refusal a second time at the very same instant -
+    that is not the spam this task is about; the spam is a NEW attempt every 2 s, which is what the second advance() below rules out.)"""
+    connected(); dipoclient_setup(); press(26, 2); live(); advance(3000)
+    first = re.findall(r".*cannot be made writable.*", the_log())
+    check("VirtualProtectEx is refused, and the alias path is tried and gives up too", first and "[second] DipoClient.dll cannot be mapped into this process either, error 87" in the_log(), the_log())
+    advance(6000)
+    check("no new attempt after the first one gives up: the 2 s retry loop is gone", re.findall(r".*cannot be made writable.*", the_log()) == first, (first, re.findall(r".*cannot be made writable.*", the_log())))
+    check("nothing is installed, and the three sites are untouched", "[second] in place" not in the_log() and second_words() == (0xEB00416F, 0xE1A04005, 0x1A000035), second_words())
+    check("the crash mark was never set: no word of DipoClient.dll ever changed", not os.path.exists(marker("second-try")), marker("second-try"))
 
 
 # ---- CarPlay+ 1.3.0, stage 3: the iPhone's own picture, decoded by video.c (the processor's decoder, idle while the car's own shows the main picture) and drawn whole into
@@ -1681,5 +1762,5 @@ broken = [hex(a) for a, n in sizes.items() if bytes(uc.mem_read(a + n, 16)) != b
 check("no write behind a block of memory", not broken, broken)
 errors = [x for x in the_log().splitlines() if ("ERROR" in x or " there is no " in x) and "[layer] the unit's memory cannot be had" not in x]      # the stand-in has no PhysicalMemory.dll: the driver display (chosen) ends there
 if VERBOSE: print(the_log())
-check("no errors in the log but those expected", STORY in ("hurt", "lag", "late", "slow", "race", "race2", "nolist", "broken", "silent", "busy", "nothing", "gone", "stale", "other", "closed", "refused", "notjoined", "nokey", "planebroken", "coveredlong", "covered", "secondbad", "ownguard") or not errors, errors)
+check("no errors in the log but those expected", STORY in ("hurt", "lag", "late", "slow", "race", "race2", "nolist", "broken", "silent", "busy", "nothing", "gone", "stale", "other", "closed", "refused", "notjoined", "nokey", "planebroken", "coveredlong", "covered", "secondbad", "secondalias", "secondaliasbad", "ownguard") or not errors, errors)
 sys.exit(1 if fails else 0)

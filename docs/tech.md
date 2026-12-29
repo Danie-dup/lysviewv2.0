@@ -115,3 +115,40 @@ Nothing here calls an outside API that was not already used: `video_start`/`vide
 - The 3.0's `DipoClient.dll` hooks were found never to switch on (`second30.on` was never written); `install()` now writes 1 and `second_beat()` writes the setting.
 - Tests: `tests/test_unit.py ownpicture ownguard ownprocessor` (`@3.0`), with `tests/data/own.h264` (448 x 352, four colour quadrants and a white marker, made with
   `x264 --input-res 448x352 --fps 30 --profile high --keyint 30 --bframes 0 --ref 1 --qp 12 --no-scenecut --frames 6`) and `tests/data/phone.h264` (748 x 856).
+
+### CarPlay+ 1.3.1: the physical-alias patch path (view/second30.c, task-1.3.1.md)
+
+Run8 on the car (`openihu-xc90/docs/car-results/carplay-plus-run8-second/log.txt`): `VirtualProtectEx` on `DipoClient.dll`'s own pages fails
+with `error 87` (`ERROR_INVALID_PARAMETER`), twice every 2 s - this unit's WinCE keeps shared code pages read-only across process
+boundaries, so making DiPO.exe's own mapping writable is refused outright. `second30.c`'s `poke_code()` now falls back to writing through
+the *physical* page the code already sits on instead, reusing `display.c`'s own `PhysicalMemory.dll`/`KernelLibIoControl` mapping
+(`display_phys_map`/`display_phys_unmap`, exported for this one purpose).
+
+- `LoadLibraryExW(name, 0, DONT_RESOLVE_DLL_REFERENCES=1)` loads the same `DipoClient.dll` into CarPlay+'s own process without running its
+  `DllMain` - standard Win32 (not WinCE-specific), confirmed by long-standing convention; the value `1` for `DONT_RESOLVE_DLL_REFERENCES` is
+  not WinCE-specific either.
+- `LockPages(addr, size, &pfn, fOptions)` and the idiom `pfn << UserKInfo[KINX_PFN_SHIFT]` to turn a page frame number into a physical
+  address are real and in production WinCE driver code: cross-checked against an OSR community driver-porting thread (`LockPages(data,
+  length, &pfn, LOCKFLAG_READ | LOCKFLAG_WRITE)`) and an IDA symbol-naming script that places `KINX_PFN_SHIFT` at kernel-info index 2
+  (`KINX_PROCARRAY=0, KINX_PAGESIZE=1, KINX_PFN_SHIFT=2, KINX_PFN_MASK=3, ...`). **Not independently re-verified this session**: the exact
+  numeric value of `LOCKFLAG_QUERY_ONLY` (used so the call reads the PFN without pinning the page) - no coredll header or doc surfaced it.
+  `second30.c` uses `0x0004`, continuing the `WRITE=1, READ=2` pattern one bit further, and unconditionally calls `UnlockPages` afterwards
+  so a wrong guess costs nothing worse than a page that was briefly, needlessly locked. **SHORTCUT**, ceiling and upgrade path in
+  `second30.c`'s own comment at the `LOCKFLAG_QUERY_ONLY` enum.
+- `second30.c` does not read `UserKInfo[KINX_PFN_SHIFT]` itself; it assumes a 4 KB page (`ALIAS_PAGE`), the same assumption `display.c`
+  already makes everywhere it calls `map()`/`KernelLibIoControl`.
+- Nothing is trusted on the strength of "the same bytes": `alias_poke()` compares its own local read against `ReadProcessMemory(dipo, ...)`
+  before writing, and after writing re-reads through `ReadProcessMemory` again - only that second read proves the physical page really is
+  DiPO.exe's and not merely two processes that happen to agree.
+
+The crash mark (`data\second-try`) used to be written as soon as an iPhone connected, regardless of whether anything was ever patched - run8
+logged a strike for a connection where nothing had been written. It is now written only once the first actual write (`poke_code()` for the
+free-tail thunk) succeeds, by either path, and cleared only once `uninstall()` has written all three sites and the thunk back. The 2 s retry
+loop that produced run8's repeated `error 87` lines is replaced by a one-try-per-`HANDLE dipo` gate (`second_beat()`'s `tried_for`): `install()`
+now returns `-1`, not `0`, for every failure once `known()` has confirmed this really is the studied DLL, and `second_beat()` remembers that
+`HANDLE` and does not call `install()` again for it.
+
+Tests: `tests/test_unit.py second secondbad secondalias secondaliasbad` (`@3.0`). `secondalias`/`secondaliasbad` model the shared-page
+refusal with a real block of Unicorn memory that doubles as both DiPO.exe's own `ReadProcessMemory`/`WriteProcessMemory` view and this
+process's own `LoadLibraryExW` mapping (`Alias` class, `tests/test_unit.py`) - the same physical page claim being tested, not two
+independent copies kept in sync by the test itself.

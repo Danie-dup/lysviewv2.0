@@ -118,6 +118,8 @@ void display_poll(void);                               /* five times a second, a
 void display_show(int what);                           /* DISPLAY_...; 0 ends it, and the layer is put back */
 void display_end(void);                                /* the same, and waits until it is put back: before the program ends */
 void display_crashed(void);                            /* in a crash: if a layer was led aside, the car's own addresses */
+u8 *display_phys_map(u32 at, u32 bytes);               /* for second30.c's physical-alias patch path: PhysicalMemory.dll's own map(), writable; 0: it could not be had */
+void display_phys_unmap(u8 *va);
 
 /* ---- car.c: doors, windows, tyres and the trip computer, from the unit's QtVictoriaIF.dll ---- */
 extern char car_says[220];                             /* numbers for qml/Car.qml, "": none yet */

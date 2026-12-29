@@ -8,7 +8,7 @@ instead of the car's own 748 × 480, with nothing but the head unit itself. No a
 soon as the iPhone is connected. Nothing else is in it.
 
 It is a fork of kaamo5's Lysview, which is a fork of [Lystic317/lysviewv2.0](https://github.com/Lystic317/lysviewv2.0). Version 1.0.0
-is where CarPlay+ starts: it does CarPlay and the car's state, and nothing else. Version 1.1.0 can use the IHU 3.0's own video decoder; 1.2.0 also lets the driver display's map read its picture (1.2.1: from what the unit's renderer puts on the middle screen). 1.2.2 draws it only while the iPhone guides a route, on an IHU 3.0. 1.3.0 adds an experiment: the iPhone's own instrument-cluster picture on the driver display, instead of the copied map, on an IHU 3.0.
+is where CarPlay+ starts: it does CarPlay and the car's state, and nothing else. Version 1.1.0 can use the IHU 3.0's own video decoder; 1.2.0 also lets the driver display's map read its picture (1.2.1: from what the unit's renderer puts on the middle screen). 1.2.2 draws it only while the iPhone guides a route, on an IHU 3.0. 1.3.0 adds an experiment: the iPhone's own instrument-cluster picture on the driver display, instead of the copied map, on an IHU 3.0. 1.3.1 adds a second way to write the patch words when the unit's WinCE refuses the first (run 8's `error 87`) and fixes the crash mark.
 
 What is in it:
 
@@ -55,7 +55,7 @@ pip install ziglang pillow
 python build.py usb AA
 ```
 
-This makes one file, `build/usb/CarPlayPlus_v1.3.0.vbf`.
+This makes one file, `build/usb/CarPlayPlus_v1.3.1.vbf`.
 
 `AA` are the version letters: two capital letters. The car skips a file whose letters it already has, so **use higher ones for
 every new file** (`AB`, `AC`, ... `BA`). Other community apps installed from USB can use the same part number (31667039), so also
@@ -70,7 +70,7 @@ go higher than the letters you used for those.
 
 If the car says *"a newer version is installed"*, build the file again with higher letters.
 
-CarPlay+ has the same package ID (`0x4F4900B9`) as Lysview 0.1.0 and a higher version number (7, shown as 1.3.0), so it replaces an
+CarPlay+ has the same package ID (`0x4F4900B9`) as Lysview 0.1.0 and a higher version number (8, shown as 1.3.1), so it replaces an
 installed Lysview in place. The program inside is still called `Lysview.exe`, because the manifest names it, and the folder of the
 USB stick that holds `car.png` and gets the logs is still called `lysview`.
 
@@ -116,7 +116,7 @@ Good to know:
 * If the head unit goes down within a minute of the start, the next start leaves the size alone. A tap on the CarPlay card sets it again.
 * The reversing camera, calls and messages of the car come first. CarPlay comes back after them.
 * CarPlay+ keeps the logs of its last runs in its own folder on the head unit. It copies them to a USB stick only if that has a folder
-  called `lysview`, and sends them nowhere. The first line of a log says `CarPlay+ 1.3.0`.
+  called `lysview`, and sends them nowhere. The first line of a log says `CarPlay+ 1.3.1`.
 * You are responsible for driving safely and for the law where you drive.
 
 ## How it works
@@ -144,7 +144,11 @@ memory only, never in a file, and only while the setting is on:
 1. **Advertise.** Two single-instruction patches in `DiPO.exe`'s copy of `DipoClient.dll` add a second entry to `/info`'s `displays` list (the
    driver display's own visible size, 448 x 352) and add `extendedFeatures` to `/info`'s root, the same way the iPhone is told about a second
    screen on an IHU 3.2 (Zephyre195's `inside.c`/`map.c`) - except the 3.0's library has no function pointer to swap for this, so a `bl`/`b`
-   instruction is redirected to a small cave instead (see `docs/tech.md` for exactly which ones, and how they were checked).
+   instruction is redirected to a small cave instead (see `docs/tech.md` for exactly which ones, and how they were checked). Making
+   `DipoClient.dll`'s own pages writable this way failed outright on the car (`error 87`: this unit's WinCE keeps shared code pages read-only
+   across process boundaries); CarPlay+ now also writes through the *physical* page the code already sits on, the same way `display.c` reads
+   the renderer's own layers, and only ever trusts that path once a read back through `DiPO.exe`'s own handle shows the write actually landed
+   there. Whichever way works, it is tried once per `DiPO.exe`, not every two seconds.
 2. **Answer.** A third patch catches the iPhone's `SETUP` request for stream 111 (if it ever asks: this is still unknown on this protocol
    version - the log says plainly whether it did, within 20 seconds of each connection), opens a listener with the library's own function,
    and starts a small reader thread, also injected, that accepts the connection and decrypts what comes in with the library's own AES-CTR
@@ -161,10 +165,11 @@ memory only, never in a file, and only while the setting is on:
    log says so) and the driver display uses the copied map of 1.2.2, as before. When the main picture is on the processor from the start, the
    second stream is not decoded at all, for the same reason. Not tried in a car yet.
 4. **Fallback, always.** If the iPhone never asks, if any checksum does not match (a `DipoClient.dll` this was not checked against is left
-   untouched), or if `DiPO.exe` or the unit crashes twice in a row right after a connection with the patches in, the second screen turns
-   itself off by itself (a small marker file in CarPlay+'s own `data` folder remembers a crash across a restart) and the copied map keeps
-   working. The three patched words are always put back - between connections, or when `DiPO.exe` is not running - before CarPlay+ ends or
-   the setting is turned off.
+   untouched), or if `DiPO.exe` or the unit crashes twice in a row while the patches were actually in right after a connection, the second
+   screen turns itself off by itself (a small marker file in CarPlay+'s own `data` folder remembers a crash across a restart - set only once
+   a word of `DipoClient.dll` has actually changed, not merely at connection, and cleared once all three are written back) and the copied
+   map keeps working. The three patched words are always put back - between connections, or when `DiPO.exe` is not running - before
+   CarPlay+ ends or the setting is turned off.
 
 **To turn it off:** open Settings, turn *Driver display* off, or leave *Driver display* on and turn off *The iPhone's own picture* under it.
 Either way the driver display goes back to copying the map, exactly as in 1.2.2.
@@ -189,7 +194,10 @@ python tests/test_second_ring.py
 ```
 
 The second screen's stories in `test_unit.py` (`ownpicture`, `ownguard`, `ownprocessor`) play what the reader inside `DiPO.exe` writes into the ring
-(a real H.264 clip from `tests/data`) and check what the driver display's layer receives; the reader itself only ever runs in a car.
+(a real H.264 clip from `tests/data`) and check what the driver display's layer receives; the reader itself only ever runs in a car. Its patching
+stories (`second`, `secondbad`, `secondalias`, `secondaliasbad`) check the two ways of writing a patch word, the crash mark and the one-try rule;
+`secondalias`/`secondaliasbad` only ever run on a PC too - whether the car's own `LockPages`/`LoadLibraryExW` actually behave this way is still
+to be seen on one.
 
 `build.py --fake30` makes the program with a stand-in for the unit's filters, which the stories of the car's own decoder in `test_unit.py` use.
 `test_display.py`, `test_queue.py` and `test_tile.py` need only a C compiler. For the decoder of the IHU 3.0 there are three more:
