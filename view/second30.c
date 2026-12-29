@@ -108,13 +108,15 @@ static int file_there(const wchar_t *name)
   wsprintfW(path, L"%s%s", g_data, name);
   return GetFileAttributesW(path) != 0xFFFFFFFFu;
 }
+/* task-1.3.2.md: the mark must be on disk, not merely asked for - FlushFileBuffers before the handle closes, the same durability
+ * log.c's own WriteFile/FlushFileBuffers pairs already rely on, so a crash right after this call still finds the mark next boot. */
 static void file_mark(const wchar_t *name, int on)
 {
   wchar_t path[300];
   wsprintfW(path, L"%s%s", g_data, name);
   if (!on) { DeleteFileW(path); return; }
   HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
-  if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+  if (h != INVALID_HANDLE_VALUE) { FlushFileBuffers(h); CloseHandle(h); }
 }
 static int strikes_read(void)
 {
@@ -133,7 +135,7 @@ static void strikes_write(int v)
   DWORD n = 0;
   wsprintfW(path, L"%ssecond-strikes", g_data);
   HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
-  if (h != INVALID_HANDLE_VALUE) { WriteFile(h, &c, 1, &n, 0); CloseHandle(h); }
+  if (h != INVALID_HANDLE_VALUE) { WriteFile(h, &c, 1, &n, 0); FlushFileBuffers(h); CloseHandle(h); }
 }
 
 static int given_up;                                   /* 1: two strikes; the setting is ignored until it is turned off and on again */
@@ -149,7 +151,11 @@ static void crash_check_once(void)
     strikes_write(s);
     file_mark(L"second-try", 0);
     LOGE("[second] the last run ended while the second-screen patches were in - strike %d of 2", s);
-    if (s >= 2) { given_up = 1; LOGE("[second] turned off by itself after two strikes; turn \"the iPhone's own picture\" off and on to try again"); }
+    if (s >= 2) {
+      given_up = 1;
+      LOGE("[second] the last two starts stopped CarPlay while patching; the second screen is off until you turn it on again");
+      settings_set(SET_OWNPIC, 0);      /* force the sub-option off, not just this run's given_up: the page shows it off too */
+    }
   } else strikes_write(0);
 }
 
@@ -238,12 +244,15 @@ static int alias_poke(HANDLE dipo, u32 at, const void *from, u32 n)
 }
 
 /* WriteProcessMemory into DipoClient.dll's own pages needs them writable first - unlike every other poke() in this codebase, which
- * only ever touches heap/data the unit's own code already treats as read-write. */
+ * only ever touches heap/data the unit's own code already treats as read-write. task-1.3.2.md: every write through here is read back
+ * and compared before it is trusted, on this path as much as the alias path already does - a write call that "succeeds" with the
+ * wrong bytes is exactly the case that must not be mistaken for success. */
 static int poke_code(HANDLE dipo, u32 at, const void *from, u32 n)
 {
   u32 old = 0;
   if (virtual_protect(dipo, (void *)(size_t)at, n, PAGE_RWX, &old)) {
     int ok = poke(at, from, n);
+    if (ok) { u8 back[ALIAS_MAX]; ok = n <= sizeof back && peek(at, back, n) && !memcmp(back, from, n); if (!ok) LOGE("[second] %x did not read back what was written: not trusted", at); }
     virtual_protect(dipo, (void *)(size_t)at, n, old, &old);
     if (ok) flush_cache(dipo, (void *)(size_t)at, n);
     return ok;
@@ -339,20 +348,37 @@ static int install(HANDLE dipo)
       S30_THUNK_LDR_R12, S30_THUNK_LDR_PC, at, h2 | 1,
       S30_THUNK_LDR_R12, S30_THUNK_LDR_PC, at, h4 | 1,
     };
+    u32 h1site = lib + S30_HOOK1_SITE, h2site = lib + S30_HOOK2_SITE, h4site = lib + S30_HOOK4_SITE;
+    /* task-1.3.2.md: named and on disk before a single word of DipoClient.dll changes - run9's crash ate the unflushed tail of the
+     * log and left no trace of which patch word was about to go in, or whether the alias path was even going to be tried. */
+    LOG("[second] about to patch DipoClient.dll at %x: the free tail at %x (page %x), the physical alias is %s, sites %x, %x, %x",
+        lib, tail, tail & ~(ALIAS_PAGE - 1), alias_tools() ? "ready, if VirtualProtectEx is refused" : "not available on this unit", h1site, h2site, h4site);
+    log_sync();
+    file_mark(L"second-try", 1);      /* set and flushed to disk before a byte of DipoClient.dll is touched: a crash mid-patch always leaves this */
+
     int wrote = poke_code(dipo, tail, thunk, sizeof thunk);
-    if (wrote) file_mark(L"second-try", 1);             /* only now has a byte of DipoClient.dll actually changed - not at connection, and not for an attempt that wrote nothing */
-    if (!wrote ||
-        !patch_one(dipo, lib + S30_HOOK1_SITE, S30_HOOK1_WORD, 0xEB000000u, tail) ||
-        !patch_one(dipo, lib + S30_HOOK2_SITE, S30_HOOK2_WORD, 0xEA000000u, tail + 16) ||
-        !patch_one(dipo, lib + S30_HOOK4_SITE, S30_HOOK4_WORD, 0x1A000000u, tail + 32)) {
-      memset(thunk, 0, sizeof thunk);
-      poke_code(dipo, tail, thunk, sizeof thunk);       /* best effort: any site that did get patched is reverted by the caller giving up on `there` ever being set */
+    int p1 = wrote && patch_one(dipo, h1site, S30_HOOK1_WORD, 0xEB000000u, tail);
+    int p2 = p1 && patch_one(dipo, h2site, S30_HOOK2_WORD, 0xEA000000u, tail + 16);
+    int p4 = p2 && patch_one(dipo, h4site, S30_HOOK4_WORD, 0x1A000000u, tail + 32);
+    if (!p4) {
+      /* all-or-nothing: put back every word a write was attempted for (h1 was attempted whenever `wrote`, h2 whenever `p1`, h4
+       * whenever `p2` - the chain's own && short-circuit means none of these can be true unless the one before it was attempted) */
+      u32 w;
+      if (p2) { w = S30_HOOK4_WORD; poke_code(dipo, h4site, &w, 4); }
+      if (p1) { w = S30_HOOK2_WORD; poke_code(dipo, h2site, &w, 4); }
+      if (wrote) { w = S30_HOOK1_WORD; poke_code(dipo, h1site, &w, 4); u32 zero12[12] = { 0 }; poke_code(dipo, tail, zero12, sizeof zero12); }
+      int clean = word(h1site) == (u32)S30_HOOK1_WORD && word(h2site) == (u32)S30_HOOK2_WORD && word(h4site) == (u32)S30_HOOK4_WORD;
+      if (clean && wrote) { u32 chk[12] = { 0 }; clean = peek(tail, chk, sizeof chk); for (int i = 0; clean && i < 12; i++) if (chk[i]) clean = 0; }
+      LOGE("[second] a patch word failed to write or read back correctly: every word already written is put back%s", clean ? "" : " - not fully; DipoClient.dll may be left part-patched");
+      if (clean) file_mark(L"second-try", 0);      /* only now: the mark must outlive an unclean revert, so the next boot still strikes it */
+      log_sync();
       virtual_free(dipo, (void *)(size_t)at, 0, MEM_RELEASE);
-      return -1;                                        /* if `wrote` was true, the mark is left in place: something may still be sitting in the DLL */
+      return -1;
     }
   }
   there = at; ring_at = (u32)(size_t)p->ring; patched = 1;
   LOG("[second] in place: DipoClient.dll at %x (checked, %u words), our block %u KB at %x, advertising %u x %u", lib, (unsigned)(sizeof CODE / sizeof *CODE), all >> 10, at, p->width, p->height);
+  log_sync();
   return 1;
 }
 

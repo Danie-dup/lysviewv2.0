@@ -41,7 +41,8 @@ enum { DIM_OFF, DIM_PROBE, DIM_ON };                   /* the values of SET_DIM,
  * AUTO 1: CarPlay opens by itself in full view, as soon as an iPhone is connected (qml/main.qml does it; on by default);
  * DECODER 0: the car's own decoder, which is used on an IHU 3.0 only (plane.c, graph30.c); 1: the processor's (video.c), as before. From the next CarPlay on.
  * OWNPIC 1: with the driver display not off, try the iPhone's own instrument-cluster picture (CarPlay stream 111, view/second30.c, IHU 3.0 only) before
- * falling back to the copied card; on by default. A new one goes to the end: what is kept is in this order */
+ * falling back to the copied card; OFF by default (CarPlay+ 1.3.2: an experiment that patches DiPO.exe's own DipoClient.dll in memory and crashed CarPlay
+ * on run9 - the owner opts in). A new one goes to the end: what is kept is in this order */
 extern volatile int setting[SETTINGS];
 void settings_load(void);
 void settings_set(int which, int to);

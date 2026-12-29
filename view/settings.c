@@ -1,7 +1,7 @@
 /* settings.c - what the page lets one choose. The file is a digit for each, in the order of unit.h; what it lacks stays as it is here. */
 #include "unit.h"
 
-volatile int setting[SETTINGS] = { 0, 0, 1, 1, 0, 0, DIM_OFF, 1, 0, 1 };
+volatile int setting[SETTINGS] = { 0, 0, 1, 1, 0, 0, DIM_OFF, 1, 0, 0 };      /* OWNPIC (last) off by default (CarPlay+ 1.3.2, run9's crash): an experiment, not something that may silently stop CarPlay */
 
 static int most(int which) { return which == SET_DIM ? DIM_ON : 1; }      /* the largest value of one */
 

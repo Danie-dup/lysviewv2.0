@@ -20,7 +20,7 @@ STORIES = ["show", "small", "menu", "jam", "silent", "nothing", "gone", "stale",
 STORIES += [s + "@3.0" for s in STORIES] + ["soft@3.0", "hurt@3.0", "lag@3.0", "late@3.0", "slow", "slow@3.0", "race", "race@3.0", "race2@3.0", "quick", "quick@3.0", "steady@3.0"]
 PLANE_STORIES = ["plane", "covered", "coveredlong", "notjoined", "nokey", "opening", "playerless", "planecpu", "planebroken", "planedim", "planeprobe", "planeguide", "planeidle", "planesum"]      # the car's own decoder, on a 3.0 that has no libomxr_core.dll
 STORIES += [s + "@3.0" for s in PLANE_STORIES]              # the same with the other known unit, and its own: no decoder library
-SECOND_STORIES = ["second", "secondbad", "secondalias", "secondaliasbad"]     # CarPlay+ 1.3.0's second screen (view/second30.c): IHU 3.0 only
+SECOND_STORIES = ["second", "secondbad", "secondalias", "secondaliasbad", "secondoff", "secondstrikes"]     # CarPlay+ 1.3.0's second screen (view/second30.c): IHU 3.0 only
 STORIES += [s + "@3.0" for s in SECOND_STORIES]
 OWN_STORIES = ["ownpicture", "ownguard", "ownprocessor"]      # stage 3: the iPhone's own picture decoded by video.c while the car's decoder shows the main one (the driver display has a chip, and DiPO.exe has a fake DipoClient.dll)
 STORIES += [s + "@3.0" for s in OWN_STORIES]
@@ -1076,8 +1076,8 @@ OWNPIC = 1 << 10                                   # the iPhone's own picture, o
 
 def chosen():
     kept = lambda: open(real(HOME + "data\\settings")).read()
-    connected(); check("what is chosen is told to the page", props["chosen"] == (0b01100 | AUTO | OWNPIC), props)
-    press(20, 1); advance(500); check("three points for two: kept, and for the next connection of the iPhone", until(lambda: told() == (1122, 1284, 134, 153), 2000) and kept() == "1011000101" and picture_size() == Car.OURS and props["chosen"] == (0b01101 | AUTO | OWNPIC), (told(), kept(), props))
+    connected(); check("what is chosen is told to the page: the iPhone's own picture is off by default (task-1.3.2.md)", props["chosen"] == (0b01100 | AUTO), props)
+    press(20, 1); advance(500); check("three points for two: kept, and for the next connection of the iPhone", until(lambda: told() == (1122, 1284, 134, 153), 2000) and kept() == "1011000100" and picture_size() == Car.OURS and props["chosen"] == (0b01101 | AUTO), (told(), kept(), props))
     Car.put(Car.CLIENT + 0x160, *Car.UNIT); live(); advance(1000)      # as when the app was closed and opened again
     check("an iPhone that is connected keeps the size it has, whatever is chosen", picture_size() == Car.OURS and told() == (1122, 1284, 134, 153), (picture_size(), told()))
     press(2, 0); advance(500); Car.unplug(); advance(1500); Car.connect()
@@ -1085,18 +1085,18 @@ def chosen():
     live(); advance(1500)
     check("its picture is drawn smaller, over the same place", drawn["at"] == place_of(10, 56, 748, 856) and Decoder.ports[1][12:14] == [1136, 1296] and GPU.size[11][1] == 1284 and 1122 <= GPU.size[11][0] <= 1152, (drawn, Decoder.ports, GPU.size))
     check("and touches are taken there", struct.unpack_from("<4I", Car.mem, Car.INPUT + 0xC) == (10, 56, 748, 856))
-    press(20, 0); press(21, 1); check("back, and 60 a second", until(lambda: told() == Car.OURS[:4], 2000) and kept() == "0111000101" and picture_size()[0] == 1122, (told(), kept(), picture_size()))
+    press(20, 0); press(21, 1); check("back, and 60 a second", until(lambda: told() == Car.OURS[:4], 2000) and kept() == "0111000100" and picture_size()[0] == 1122, (told(), kept(), picture_size()))
     press(2, 0); Car.unplug(); advance(1500); check("without an iPhone the settings follow", picture_size() == Car.OURS[:5] + (60,), picture_size())
-    press(23, 0); Car.connect(); advance(1500); GPU.of.clear(); live(); advance(1500); check("the plain way only", set(GPU.of) == {11, 12} and kept() == "0110000101", (GPU.of, kept()))
-    press(26, 2); advance(500); check("the driver display: on is kept as a 2, and told to the page as two bits", kept() == "0110002101" and until(lambda: props["chosen"] >> 6 & 3 == 2, 2000), (kept(), props))
-    press(26, 9); advance(500); check("a value that is too large is 2", kept() == "0110002101", kept())
+    press(23, 0); Car.connect(); advance(1500); GPU.of.clear(); live(); advance(1500); check("the plain way only", set(GPU.of) == {11, 12} and kept() == "0110000100", (GPU.of, kept()))
+    press(26, 2); advance(500); check("the driver display: on is kept as a 2, and told to the page as two bits", kept() == "0110002100" and until(lambda: props["chosen"] >> 6 & 3 == 2, 2000), (kept(), props))
+    press(26, 9); advance(500); check("a value that is too large is 2", kept() == "0110002100", kept())
     check("with no memory of the unit to read, the driver display does nothing else", "[layer] the unit's memory cannot be had" in the_log() and "[dim]" not in the_log() and "[screen] output" not in the_log(), the_log()[-600:])
-    press(26, 0); advance(500); check("and off again", kept() == "0110000101", kept())
-    press(27, 0); advance(500); check("open CarPlay at once is the digit after it, and a bit above its two bits", kept() == "0110000001" and until(lambda: props["chosen"] == (0b00110 | OWNPIC), 2000), (kept(), props))
-    press(28, 1); advance(500); check("the decoder is the digit after that, and a bit above that one", kept() == "0110000011" and until(lambda: props["chosen"] == (0b00110 | 1 << 9 | OWNPIC), 2000), (kept(), props))
-    press(28, 7); advance(500); check("a switch is 0 or 1, whatever it is told", kept() == "0110000011", kept())
-    press(29, 0); advance(500); check("the iPhone's own picture is the last digit, one above the decoder", kept() == "0110000010" and until(lambda: props["chosen"] == (0b00110 | 1 << 9), 2000), (kept(), props))
-    press(29, 1); advance(500); check("and back on", kept() == "0110000011" and until(lambda: props["chosen"] == (0b00110 | 1 << 9 | OWNPIC), 2000), (kept(), props))
+    press(26, 0); advance(500); check("and off again", kept() == "0110000100", kept())
+    press(27, 0); advance(500); check("open CarPlay at once is the digit after it, and a bit above its two bits", kept() == "0110000000" and until(lambda: props["chosen"] == 0b00110, 2000), (kept(), props))
+    press(28, 1); advance(500); check("the decoder is the digit after that, and a bit above that one", kept() == "0110000010" and until(lambda: props["chosen"] == (0b00110 | 1 << 9), 2000), (kept(), props))
+    press(28, 7); advance(500); check("a switch is 0 or 1, whatever it is told", kept() == "0110000010", kept())
+    press(29, 1); advance(500); check("the iPhone's own picture is the last digit, one above the decoder - off until the owner turns it on (task-1.3.2.md)", kept() == "0110000011" and until(lambda: props["chosen"] == (0b00110 | 1 << 9 | OWNPIC), 2000), (kept(), props))
+    press(29, 0); advance(500); check("and back off, its own default", kept() == "0110000010" and until(lambda: props["chosen"] == (0b00110 | 1 << 9), 2000), (kept(), props))
 
 
 def menu():
@@ -1581,7 +1581,7 @@ def branch_target(site, word):
 def second():
     """a DipoClient.dll whose words all match: the three sites (0x1BB8, 0x522C, 0xBC70) are redirected into thunks in its own free .text
     tail (RVA 0x43670), and a block of memory for the reader appears in DiPO.exe; unplugging the iPhone puts the three words back"""
-    connected(); dipoclient_setup(); press(26, 2); live(); advance(3000)
+    connected(); dipoclient_setup(); press(29, 1); press(26, 2); live(); advance(3000)
     log = the_log()
     check("the checksum passes: it is installed", "[second] in place" in log and "is another one" not in log, re.findall(r".*\[second\].*", log))
     h1, h2, h4 = second_words()
@@ -1598,7 +1598,7 @@ def second():
 
 def secondbad():
     """a DipoClient.dll where one called function's words do not match (0x1E5A4, AES_BEGIN): nothing is patched, and the log says why"""
-    connected(); dipoclient_setup(bad=True); press(26, 2); live(); advance(3000)
+    connected(); dipoclient_setup(bad=True); press(29, 1); press(26, 2); live(); advance(3000)
     log = the_log()
     check("the checksum fails: it is not installed", "[second] in place" not in log and "is another one" in log, re.findall(r".*\[second\].*", log))
     check("the three sites keep their original words: the driver display's own 1.2.2 behaviour is not touched by this", second_words() == (0xEB00416F, 0xE1A04005, 0x1A000035), second_words())
@@ -1611,7 +1611,7 @@ def secondalias():
     serves DiPO.exe's ReadProcessMemory/WriteProcessMemory from, once opened) gives LockPages a page to read the PFN of, and the write
     through display.c's own PhysicalMemory.dll mapping really does show up when DiPO.exe's own handle reads it back - the one proof
     second30.c insists on before it ever trusts the alias"""
-    connected(); dipoclient_setup(); press(26, 2); live(); advance(3000)
+    connected(); dipoclient_setup(); press(29, 1); press(26, 2); live(); advance(3000)
     log = the_log()
     check("VirtualProtectEx is refused, as the car's run showed", re.search(r"\[second\] [0-9a-f]+ cannot be made writable, error 87", log), re.findall(r".*cannot be made writable.*", log))
     check("it is written through the alias instead, and said once", log.count("writing through the physical alias") == 1 and "[second] in place" in log, re.findall(r".*\[second\].*", log))
@@ -1628,13 +1628,44 @@ def secondaliasbad():
     the whole unit is given up for this DiPO.exe after one attempt, not the 2 s retry spam run8 showed. (That one attempt's own
     best-effort revert of the thunk tail, once the whole patch gives up, logs the same refusal a second time at the very same instant -
     that is not the spam this task is about; the spam is a NEW attempt every 2 s, which is what the second advance() below rules out.)"""
-    connected(); dipoclient_setup(); press(26, 2); live(); advance(3000)
+    connected(); dipoclient_setup(); press(29, 1); press(26, 2); live(); advance(3000)
     first = re.findall(r".*cannot be made writable.*", the_log())
     check("VirtualProtectEx is refused, and the alias path is tried and gives up too", first and "[second] DipoClient.dll cannot be mapped into this process either, error 87" in the_log(), the_log())
     advance(6000)
     check("no new attempt after the first one gives up: the 2 s retry loop is gone", re.findall(r".*cannot be made writable.*", the_log()) == first, (first, re.findall(r".*cannot be made writable.*", the_log())))
     check("nothing is installed, and the three sites are untouched", "[second] in place" not in the_log() and second_words() == (0xEB00416F, 0xE1A04005, 0x1A000035), second_words())
     check("the crash mark was never set: no word of DipoClient.dll ever changed", not os.path.exists(marker("second-try")), marker("second-try"))
+
+
+def secondoff():
+    """task-1.3.2.md, point 1: the iPhone's own picture is off by default. With the driver display on but this sub-option never
+    touched, install() is never tried, no byte of the fake DipoClient region moves, and the crash mark is never set - exactly 1.2.2's
+    own copied-card behaviour, as if second30.c were not there at all"""
+    connected(); dipoclient_setup(); press(26, 2); live(); advance(3000)
+    log = the_log()
+    check("nothing is installed: the setting is off by default, so install() is never tried", "[second] in place" not in log and "about to patch" not in log, re.findall(r".*\[second\].*", log))
+    check("the three sites keep their original words: the fake DipoClient region is never written", second_words() == (0xEB00416F, 0xE1A04005, 0x1A000035), second_words())
+    check("and the crash mark is never set: nothing was ever going to be written", not os.path.exists(marker("second-try")), marker("second-try"))
+
+
+def secondstrikes():
+    """task-1.3.2.md, point 3: the owner already had the driver display and the iPhone's own picture on (a settings file from an
+    earlier run), second-try is still marked, and one strike is already on record - this run's own crash_check_once() makes it strike
+    2 of 2 before install() is ever tried: no new patch word goes in, and the setting is forced off on disk, not merely ignored for
+    this one run (so a plain restart, with no further action, now shows it off too)"""
+    def seed():
+        put(HOME + "data\\second-try", b"")
+        put(HOME + "data\\second-strikes", b"1")
+        put(HOME + "data\\settings", b"0011002101")      # driver display On (2), the iPhone's own picture on (last digit 1) - as the owner left it
+    start(before=seed); place(4); advance(900)
+    check("the size is set", now_is("car", "size") == (1, 2) and picture_size() == Car.OURS, (props, picture_size()))
+    Car.connect(); advance(1200)
+    dipoclient_setup(); live(); advance(3000)
+    log = the_log()
+    check("strike 2 is logged, with the plain warning the owner reads", "strike 2 of 2" in log and "the last two starts stopped CarPlay while patching; the second screen is off until you turn it on again" in log, re.findall(r".*\[second\].*", log))
+    check("install() was never tried: nothing in place, and the three sites are untouched", "[second] in place" not in log and second_words() == (0xEB00416F, 0xE1A04005, 0x1A000035), second_words())
+    kept = open(marker("settings")).read()
+    check("the strike count is 2, the crash mark itself is cleared (this run did not crash), and the setting is kept off on disk, not just in memory", open(marker("second-strikes")).read() == "2" and not os.path.exists(marker("second-try")) and kept[-1] == "0", (open(marker("second-strikes")).read(), marker("second-try"), kept))
 
 
 # ---- CarPlay+ 1.3.0, stage 3: the iPhone's own picture, decoded by video.c (the processor's decoder, idle while the car's own shows the main picture) and drawn whole into
@@ -1691,7 +1722,7 @@ LEFT, TOP, SEEN_W, SEEN_H = 96, 16, 448, 352                  # card_visible(640
 
 def own_ready(extra=lambda: None):
     """the unit with CarPlay on the car's decoder, the driver display drawing, and the second screen in place; the log says so"""
-    Phys.setup(); connected(); dipoclient_setup(); press(26, 2); live(); advance(1000); extra()
+    Phys.setup(); connected(); dipoclient_setup(); press(29, 1); press(26, 2); live(); advance(1000); extra()
     check("the second screen is in place, its magic is in the block, and the three hooks are switched on (`on` was never written before)", until(lambda: "[second] in place" in the_log(), 3000) and Car.get(Car.SECOND_AT) == 0x53324330 and Car.get(Car.SECOND_AT + OWN_AT["on"]) == 1, (re.findall(r".*\[second\].*", the_log()), hex(Car.get(Car.SECOND_AT))))
     check("the main picture is on the car's decoder: the processor's decoder is idle", len(Plane.opened) == 1 and "[video]" not in the_log(), (Plane.opened, re.findall(r".*\[video\].*", the_log())))
 
@@ -1754,7 +1785,7 @@ def ownguard():
 
 def ownprocessor():
     """the main picture is decoded by the processor from the start (the setting says so): video.c is the main picture's, the second stream is not decoded, and the log says why"""
-    Phys.setup(); connected(); dipoclient_setup(); press(26, 2); live(); advance(1500)
+    Phys.setup(); connected(); dipoclient_setup(); press(29, 1); press(26, 2); live(); advance(1500)
     check("it is in place, and the main picture is the processor's", "[second] in place" in the_log() and not Plane.opened and until(lambda: len(shown) > 20, 8000), (len(shown), Plane.opened))
     own_open(); own_play(own_clip("phone.h264")); advance(2000)
     log = the_log()
@@ -1769,5 +1800,5 @@ broken = [hex(a) for a, n in sizes.items() if bytes(uc.mem_read(a + n, 16)) != b
 check("no write behind a block of memory", not broken, broken)
 errors = [x for x in the_log().splitlines() if ("ERROR" in x or " there is no " in x) and "[layer] the unit's memory cannot be had" not in x]      # the stand-in has no PhysicalMemory.dll: the driver display (chosen) ends there
 if VERBOSE: print(the_log())
-check("no errors in the log but those expected", STORY in ("hurt", "lag", "late", "slow", "race", "race2", "nolist", "broken", "silent", "busy", "nothing", "gone", "stale", "other", "closed", "refused", "notjoined", "nokey", "planebroken", "coveredlong", "covered", "secondbad", "secondalias", "secondaliasbad", "ownguard") or not errors, errors)
+check("no errors in the log but those expected", STORY in ("hurt", "lag", "late", "slow", "race", "race2", "nolist", "broken", "silent", "busy", "nothing", "gone", "stale", "other", "closed", "refused", "notjoined", "nokey", "planebroken", "coveredlong", "covered", "secondbad", "secondalias", "secondaliasbad", "secondstrikes", "ownguard") or not errors, errors)
 sys.exit(1 if fails else 0)

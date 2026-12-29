@@ -70,7 +70,7 @@ Item {
                 visible: page.dim > 0
                 x: 28; width: parent.width - 56; height: 30
                 anchors.bottom: parent.bottom; anchors.bottomMargin: 8
-                Text { anchors.verticalCenter: parent.verticalCenter; text: "The iPhone's own picture"; color: T.text; font.pixelSize: 20 }
+                Text { anchors.verticalCenter: parent.verticalCenter; text: "The iPhone's own picture (experiment: may stop CarPlay)"; color: T.text; font.pixelSize: 20 }
                 Rectangle {
                     objectName: "ownPicToggle"
                     anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
