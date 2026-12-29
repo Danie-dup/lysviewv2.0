@@ -192,7 +192,6 @@ public:
     else if (what == 1) carplay_resize();
     else if (what == 2) carplay_show(v);
     else if (what == 3) carplay_press();
-    else if (what == 8) car_normal();
   }
 
   /* the QML is there: show the window if the unit already gave the app its place */

@@ -375,6 +375,13 @@ def on_call(_uc, at, _size, _):
     elif n == "?NotifyTouchEvent@IPI_DiPO@@SA?AW4IPI_RESULT@@EPAKK@Z":
         assert Car.interface, "IPILib without its object: the program would end here"
         Car.name_finger(arg(0), u32(arg(1)), arg(2))
+    # the car's own signals (view/car.c): the library's own "unknown" sentinel (unit {4,2,2}, see car.c), so "there" stays false and the
+    # collapsed-tile stories above are not disturbed by a car no story here asks about
+    elif n == "?GetInfo@QVICIFCarSignal@@QBA?AUQVICIF_CarSignal_Info@@XZ":      # car_info {int light; char night; u8 tyre[4]; int unit[3], value[4];}, offsets 0,4,5,12,24
+        out = arg(1)
+        w32(out, 0); uc.mem_write(out + 4, b"\0"); uc.mem_write(out + 5, bytes(4)); w32(out + 12, 4, 2, 2); w32(out + 24, 0, 0, 0, 0)
+    elif n == "?GetInfoExtension@QVICIFCarSignal@@QBA?AUQVICIF_CarSignal_Info_Extension@@XZ":      # car_more {u8 part[10], climate[2], air, spare;}
+        uc.mem_write(arg(1), bytes(14))
     # the decoder
     elif n == "OMX_FreeHandle": dec = Decoder; assert dec.comp == arg(0); assert not any(dec.buffers.values()); dec.freed += 1; dec.use = ""
     elif n == "OMX_GetHandle":

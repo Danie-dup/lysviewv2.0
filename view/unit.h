@@ -124,7 +124,6 @@ void display_phys_unmap(u8 *va);
 /* ---- car.c: doors, windows, tyres and the trip computer, from the unit's QtVictoriaIF.dll ---- */
 extern char car_says[220];                             /* numbers for qml/Car.qml, "": none yet */
 void car_beat(void);                                   /* once a second, on the window's thread */
-void car_normal(void);                                 /* everything is shut and right now */
 
 /* ---- second30.c: CarPlay+ 1.3.0's second screen (IHU 3.0 only) - advertises a second display and captures the iPhone's own
  * instrument-cluster picture (stream 111) into a ring; display.c and carplay.c only need to know whether it is in place. See

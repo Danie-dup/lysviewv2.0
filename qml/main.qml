@@ -21,7 +21,7 @@ Item {
     property int pictureHeight: 0                 // of the iPhone's picture while it is on the screen
     property int under: 0                         // 1: the picture is the car's own decoder's, on the video plane under this page: the page is see-through where it shows
     signal fullScreenAsked()
-    signal command(int what, int value)           // 1: the full size, from the iPhone's next connection on; 2: show CarPlay, 0 ends it; 3: a finger comes down on it; 8: everything in the car is shut now; from 20 on: a setting
+    signal command(int what, int value)           // 1: the full size, from the iPhone's next connection on; 2: show CarPlay, 0 ends it; 3: a finger comes down on it; from 20 on: a setting
     property int chosen: 0                        // the settings, a bit for each: see Settings.qml
     property int rate: 0                          // of the last CarPlay: pictures in ten seconds, and ms that each took; 0: not known
     property int took: 0
@@ -112,8 +112,8 @@ Item {
                 Text { objectName: "tileUnit"; x: 36; y: 168; visible: carPage.reach > 0; text: carPage.far + " to empty"; color: T.text2; font.pixelSize: 30 }
                 Row {
                     x: 36; y: 300; spacing: 12
-                    Rectangle { width: 14; height: 14; radius: 7; visible: carPage.known; color: carPage.wrong ? T.warn : T.good; anchors.verticalCenter: parent.verticalCenter }
-                    Text { objectName: "tileCarState"; width: Math.min(implicitWidth, 380); elide: Text.ElideRight; text: !carPage.there ? "No word from the car" : carPage.known ? (carPage.summary || "All shut") : "Doors and tyres"; color: carPage.wrong ? T.warn : T.text; font.pixelSize: 32 }
+                    Rectangle { width: 14; height: 14; radius: 7; visible: carPage.there; color: carPage.wrong ? T.warn : T.good; anchors.verticalCenter: parent.verticalCenter }
+                    Text { objectName: "tileCarState"; width: Math.min(implicitWidth, 380); elide: Text.ElideRight; text: !carPage.there ? "No word from the car" : (carPage.summary || "All shut"); color: carPage.wrong ? T.warn : T.text; font.pixelSize: 32 }
                 }
                 Row {
                     x: 36; y: 346; spacing: 12
@@ -149,7 +149,7 @@ Item {
                 Row {                                   // how the car stands, else the date
                     objectName: "status"
                     anchors.horizontalCenter: parent.horizontalCenter; y: 36; spacing: 10
-                    Rectangle { width: 10; height: 10; radius: 5; visible: carPage.known; color: carPage.wrong ? T.warn : T.good; anchors.verticalCenter: parent.verticalCenter }
+                    Rectangle { width: 10; height: 10; radius: 5; visible: carPage.there; color: carPage.wrong ? T.warn : T.good; anchors.verticalCenter: parent.verticalCenter }
                     Text { objectName: "date"; text: carPage.summary || Qt.formatDate(plane.now, "dddd d MMMM"); color: T.text2; font.pixelSize: 24 }
                 }
                 Rectangle {
@@ -199,7 +199,7 @@ Item {
                     Text { id: miles; objectName: "miles"; x: 30; y: 28; visible: carPage.reach > 0; text: carPage.reach; color: T.text; font.pixelSize: carPage.reach > 999 ? 84 : 104; font.weight: Font.Light }
                     Text { x: 30; y: 150; visible: carPage.reach > 0; text: carPage.far + " to empty"; color: T.text2; font.pixelSize: 26 }
                     Text { x: 30; y: 34; visible: carPage.reach <= 0; text: "The car"; color: T.text; font.pixelSize: 46 }
-                    Text { objectName: "carTileDetail"; x: 30; y: 100; width: parent.width - 60; elide: Text.ElideRight; visible: carPage.reach <= 0; text: !carPage.there ? "No word yet" : carPage.known ? (carPage.summary || "All shut") : "Doors and tyres"; color: carPage.wrong ? T.warn : T.text2; font.pixelSize: 26 }
+                    Text { objectName: "carTileDetail"; x: 30; y: 100; width: parent.width - 60; elide: Text.ElideRight; visible: carPage.reach <= 0; text: !carPage.there ? "No word yet" : (carPage.summary || "All shut"); color: carPage.wrong ? T.warn : T.text2; font.pixelSize: 26 }
                     Image { x: parent.width - width - 30; y: parent.height - height - 30; width: 32; height: 32; opacity: .6; source: "forward.png" }
                     MouseArea { id: carPress; anchors.fill: parent; onClicked: parent.tapped() }
                     onTapped: plane.page = "car"
@@ -212,11 +212,7 @@ Item {
                 Round { objectName: "carBack"; x: 12; y: 20; name: "Back"; picture: "back.png"; onTapped: plane.page = "home" }
                 Text { x: 104; y: 34; text: "The car"; color: T.text; font.pixelSize: 38 }
                 Image { x: parent.width - width - 12; y: 96; width: 400; height: 262; source: "car.png"; fillMode: Image.PreserveAspectFit; visible: ownPicture.status !== Image.Ready }
-                Car { id: carPage; objectName: "car"; anchors.fill: parent; says: plane.carSays; onLearn: plane.command(8, 1) }
-                Key {
-                    objectName: "learnAgain"; x: 30; y: 372; width: 290; visible: carPage.known
-                    label: "Set again"; onTapped: plane.command(8, 1)
-                }
+                Car { id: carPage; objectName: "car"; anchors.fill: parent; says: plane.carSays }
             }
             Settings {
                 objectName: "settingsPage"

@@ -133,14 +133,21 @@ tap("carplayTile"); commands.clear(); tell(live=0, car=2, size=2)
 
 # ---- the car: doors, windows, tyres (view/car.c) ----
 check("no word from the car yet", "No word" in part("carTileDetail").property("text"))
-shut = "1 0 " + "1 " * 10 + "0 " * 4 + "0 " * 14 + "0 0 0 85 45 70 0 0"
-tell(carSays=shut); check("before it knows what shut is, it asks", "Doors and tyres" in part("carTileDetail").property("text"))
-tap("carTile"); look("the car, not set"); check("the car's page", part("carPage").isVisible() and part("allShut").isVisible())
-tap("allShut"); did("all shut is told to the program", (8, 1))
-known = "1 1 " + "1 " * 10 + "0 " * 4 + "1 " * 10 + "0 " * 4 + "0 0 0 85 45 70 0 0"
-tell(carSays=known); look("the car, all shut"); check("then all is shut", detail("doorStop") == "All shut" and detail("windowStop") == "All shut" and part("learnAgain").isVisible())
-tell(carSays=known.replace("1 1 1", "1 1 2", 1)); look("the car, a door open"); check("and an open door is named", detail("doorStop") == "Open: driver", detail("doorStop"))
+
+
+def car_says(doors="22222", windows="11111", tyres=(220, 220, 220, 220), unit=(0, 0, 0), value=(85, 45, 70, 0), night=0):
+    """the 23 numbers view/car.c sends: any, 14 now (doors/boot: 1 open 2 closed, windows/roof: 1 closed else open, tyres: a pressure value), 3 units, 4 values, night"""
+    return " ".join(["1", *doors, *windows, *(str(t) for t in tyres), *(str(u) for u in unit), *(str(v) for v in value), str(night)])
+
+
+tell(carSays=car_says()); check("judged at once, no baseline to learn first: all shut", "All shut" in part("carTileDetail").property("text"))
+tap("carTile"); look("the car, all shut")
+check("the car's page, all shut, and no 'Set as all shut' button any more", part("carPage").isVisible() and detail("doorStop") == "All shut" and detail("windowStop") == "All shut" and part("allShut") is None and part("learnAgain") is None)
+check("the tyre values are shown on the car page", detail("tyreStop") == "Tyres: 220 220 220 220, no warning", detail("tyreStop"))
+tell(carSays=car_says(doors="12222")); look("the car, a door open"); check("and an open door is named", detail("doorStop") == "Open: driver", detail("doorStop"))
 tap("carBack"); check("on the home page too", "Open: driver" in part("carTileDetail").property("text") and "Open: driver" in part("date").property("text"))
+tell(carSays=car_says(windows="01111")); look("the car, a window open"); check("a window open names it on its own line, without naming it in the summary", detail("windowStop") == "Open: driver" and "A window is open" in part("carTileDetail").property("text"), (detail("windowStop"), part("carTileDetail").property("text")))
+tell(carSays=car_says(tyres=(180, 220, 220, 220))); look("the car, a tyre low"); check("the low tyre is named with its value", detail("tyreStop") == "Check: front left (180)", detail("tyreStop"))
 tell(carSays=""); commands.clear()
 
 # ---- the settings ----
@@ -196,7 +203,7 @@ tell(chosen=0b01100 | AUTO); did("turning it on, with the iPhone there in full v
 tell(live=0, size=2, chosen=0b01100); commands.clear()
 
 # ---- the medium tile on the home screen (state 3): x 8, y 320, 748 x 576, all of it the app's (run 7) ----
-reach = "1 1 1 1 1 1 1 1 1 1 1 1 0 0 0 0 1 1 1 1 1 1 1 1 1 1 0 0 0 0 0 0 0 85 45 0 290 0"
+reach = car_says(tyres=(220, 220, 220, 220), value=(85, 45, 0, 290))
 text_of = lambda name: part(name).property("text")
 place(3); tell(car=2, carSays=reach); look("medium tile")
 check("the medium tile is there, and the dashboard is not", part("mediumTile").isVisible() and not part("homePage").isVisible())
@@ -207,7 +214,7 @@ check("one button, which says what it opens", part("open").isVisible() and part(
 box_ = part("box"); button = part("open").mapRectToScene(part("open").boundingRect()); area = box_.mapRectToScene(box_.boundingRect())
 check("the whole medium tile is the app's, from its top (y 320), and inside the place", area.top() == 320 and area.bottom() <= 896 and area.contains(button), (area, button))
 full.clear(); commands.clear(); tap("open"); check("the button asks the unit for full view", full == [1] and not commands, (full, commands)); full.clear()
-tell(carSays=reach.replace("1 1 1", "1 1 2", 1)); look("medium tile, a door open"); check("an open door is named", text_of("tileCarState") == "Open: driver", text_of("tileCarState"))
+tell(carSays=car_says(doors="12222", value=(85, 45, 0, 290))); look("medium tile, a door open"); check("an open door is named", text_of("tileCarState") == "Open: driver", text_of("tileCarState"))
 tell(car=1); look("medium tile, no iPhone"); check("no iPhone is said", text_of("tilePhoneState") == "Connect the iPhone")
 tell(car=0, carSays=""); look("medium tile, nothing known"); check("nothing known yet: the name, and no word from the car", text_of("tileReach") == "CarPlay+" and not part("tileUnit").isVisible() and "No word" in text_of("tileCarState"), (text_of("tileReach"), text_of("tileCarState")))
 tell(car=-1); check("a car that cannot do CarPlay says so, and the button still opens the app", "not available" in text_of("tilePhoneState") and part("open").property("label") == "Open full view")

@@ -1,8 +1,10 @@
 /* car.c - what the car says about itself: doors, tailgate, windows, roof, tyres, and its trip computer. Read only.
  *
  * From Zephyre195's Lysview 2.0 (GPL 2.0), for this fork. The unit hands this to every app in its QtVictoriaIF.dll (QVICIFCarSignal), so it
- * needs no account, key or internet. What a door's number means is written nowhere: so the page asks once for the numbers while everything is
- * shut and right, and after that says what differs. Layouts: see openihu-xc90/re/carsignal/carsignal.md for the IHU 3.0. */
+ * needs no account, key or internet. Doors and the boot (part[0..4]): 1 open, 2 closed. Windows and the roof (part[5..9]): 1 closed, anything
+ * else open. Tyres (tyre[0..3]): a pressure value, below 200 a warning, 0 not known - the owner's own reading of a car with everything shut
+ * and the tyres at their usual pressure (qml/Car.qml, view/tile_text.c judge them directly; no baseline needs to be learned first any more).
+ * Layouts: see openihu-xc90/re/carsignal/carsignal.md for the IHU 3.0. */
 #include "unit.h"
 
 typedef struct { int light; char night; u8 tyre[4]; int unit[3], value[4]; } car_info;      /* units: fuel, speed, distance; values: average fuel, average speed, fuel now, distance to empty */
@@ -11,20 +13,7 @@ typedef char sizes[sizeof(car_info) == 0x28 && __builtin_offsetof(car_info, unit
 enum { PARTS = 14 };                                   /* of car_more.part and car_info.tyre */
 
 char car_says[220];
-static u8 now[PARTS], normal[PARTS];
-static int is_normal;
-static wchar_t file[300];
-
-void car_normal(void)                                  /* everything is shut and right at this moment */
-{
-  DWORD n = 0;
-  memcpy(normal, now, PARTS);
-  is_normal = 1;
-  HANDLE f = CreateFileW(file, 0x40000000, 0, 0, 2, 0x80, 0);
-  if (f != INVALID_HANDLE_VALUE) { WriteFile(f, normal, PARTS, &n, 0); CloseHandle(f); }
-  char t[60];
-  LOG("[car] all shut: %s, %s", hex_text(t, sizeof t, normal, PARTS, PARTS), n == PARTS ? "kept" : "not kept");
-}
+static u8 now[PARTS];
 
 void car_beat(void)                                    /* once a second, on the window's thread. 1st time: finds the library */
 {
@@ -43,10 +32,6 @@ void car_beat(void)                                    /* once a second, on the 
     get = dll_function(lib, "?GetInfo@QVICIFCarSignal@@QBA?AUQVICIF_CarSignal_Info@@XZ");
     get_more = dll_function(lib, "?GetInfoExtension@QVICIFCarSignal@@QBA?AUQVICIF_CarSignal_Info_Extension@@XZ");
     if (instance && init) init(instance());            /* does nothing where Qt has done it already */
-    wsprintfW(file, L"%scar-normal", g_data);
-    HANDLE f = CreateFileW(file, 0x80000000, 1, 0, 3, 0, 0);
-    DWORD n = 0;
-    if (f != INVALID_HANDLE_VALUE) { is_normal = ReadFile(f, normal, PARTS, &n, 0) && n == PARTS; CloseHandle(f); }
     LOG("[car] the car's signals: %s", instance && get && get_more ? "there" : "not in this unit");
   }
   if (!instance || !get || !get_more) return;
@@ -63,9 +48,8 @@ void car_beat(void)                                    /* once a second, on the 
   }
   int any = i[0].unit[0] != 4 || i[0].unit[1] != 2 || i[0].unit[2] != 2;
   for (int k = 0; k < PARTS; k++) any |= now[k] != 0;
-  int n = fmt(car_says, sizeof car_says, "%d %d", any, is_normal);
+  int n = fmt(car_says, sizeof car_says, "%d", any);
   for (int k = 0; k < PARTS; k++) n += fmt(car_says + n, (int)sizeof car_says - n, " %d", now[k]);
-  for (int k = 0; k < PARTS; k++) n += fmt(car_says + n, (int)sizeof car_says - n, " %d", normal[k]);
   for (int k = 0; k < 3; k++) n += fmt(car_says + n, (int)sizeof car_says - n, " %d", i[0].unit[k]);
   for (int k = 0; k < 4; k++) n += fmt(car_says + n, (int)sizeof car_says - n, " %d", i[0].value[k]);
   fmt(car_says + n, (int)sizeof car_says - n, " %d", i[0].night != 0);

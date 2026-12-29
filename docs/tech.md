@@ -152,3 +152,25 @@ Tests: `tests/test_unit.py second secondbad secondalias secondaliasbad` (`@3.0`)
 refusal with a real block of Unicorn memory that doubles as both DiPO.exe's own `ReadProcessMemory`/`WriteProcessMemory` view and this
 process's own `LoadLibraryExW` mapping (`Alias` class, `tests/test_unit.py`) - the same physical page claim being tested, not two
 independent copies kept in sync by the test itself.
+
+## CarPlay+ 1.3.1: judging the car's doors, windows and tyres directly (view/car.c, qml/Car.qml, view/tile_text.c, task-1.3.1.md)
+
+The owner's own reading of the car's `QVICIFCarSignal` numbers (no document describes them; `openihu-xc90/re/carsignal/carsignal.md` has
+the layout, not the meaning): doors and the boot (`car_more.part[0..4]`) - 1 open, 2 closed. Windows and the roof (`part[5..9]`) - 1
+closed, anything else open. Tyres (`car_info.tyre[0..3]`) - a pressure value; below 200 is a warning for that tyre, 0 is not known (no
+warning); 255 on this owner's car with all four seated normally.
+
+This replaces the "Set as all shut" baseline (`car_normal()`, the `data\car-normal` file, command `8`, the `allShut`/`learnAgain` QML
+buttons) entirely - judging the numbers directly needs no baseline, so none of that is reachable from the UI any more and all of it was
+removed, not just the button, since nothing else used it (checked: `grep -rn "\.known\|car_normal" qml view`, zero hits left after this
+change). `car_says`'s wire format therefore shrank from 38 numbers (`any`, `is_normal`, 14 now, 14 "when shut", 3 units, 4 values, night)
+to 23 (`any`, 14 now, 3 units, 4 values, night) - every index in `qml/Car.qml` and `view/tile_text.c` that read the unit/value/night tail
+shifted down by 15. `n[0]` (`any`/`there`) is unchanged; `n[1..14]` are the 14 "now" numbers (doors/boot `n[1..5]`, windows/roof `n[6..10]`,
+tyres `n[11..14]`); `n[15..17]` are the units (fuel, speed, distance); `n[18..21]` are the values (average fuel, average speed, fuel now,
+distance to empty); `n[22]` is night.
+
+Tests: `tests/test_page.py`'s car section (`car_says()` helper builds the 23-number fixture directly, judged values rather than a learned
+baseline), `tests/tile_main.c`/`test_tile.py` (`SHUT` now uses 2 for closed doors and 1 for closed windows, matching the real meaning
+instead of an arbitrary sentinel), and `tests/test_unit.py`'s stand-in for `QVICIFCarSignal::GetInfo`/`GetInfoExtension` (added: the
+library's own "unknown" sentinel, `unit = {4, 2, 2}`, so the collapsed-tile stories keep seeing "no word from the car" as they did before -
+previously true only by the coincidence of two independently-zeroed buffers and a learned-baseline gate that is now gone).
