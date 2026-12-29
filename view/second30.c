@@ -213,7 +213,18 @@ static int alias_poke(HANDLE dipo, u32 at, const void *from, u32 n)
   if (memcmp(have, want, n)) { LOGE("[second] %x reads differently in this process: not the same page, giving up", at); return 0; }
   u32 page = local & ~(ALIAS_PAGE - 1), pfn = 0;
   if (!lock_pages((void *)(size_t)page, ALIAS_PAGE, &pfn, LOCKFLAG_QUERY_ONLY)) { LOGE("[second] LockPages on %x failed, error %u", page, GetLastError()); return 0; }
-  u8 *alias = display_phys_map(pfn * ALIAS_PAGE, ALIAS_PAGE);
+  /* What LockPages gives is a page number on some units and an address on others (KINX_PFN_SHIFT). Both are tried, and a page is written
+   * only if the WHOLE page, read through the alias, equals the page in this process: never a write into a page that is not this code */
+  const u32 tries[2] = { pfn * ALIAS_PAGE, pfn & ~(ALIAS_PAGE - 1) };
+  u8 *alias = 0;
+  for (int k = 0; k < 2 && !alias; k++) {
+    if (k && tries[1] == tries[0]) break;
+    u8 *a = display_phys_map(tries[k], ALIAS_PAGE);
+    if (!a) continue;
+    if (!memcmp(a, (const void *)(size_t)page, ALIAS_PAGE)) { alias = a; if (!alias_said) LOG("[second] the physical page of %x is %x (LockPages said %x, read as %s)", page, tries[k], pfn, k ? "an address" : "a page number"); }
+    else display_phys_unmap(a);
+  }
+  if (!alias) LOGE("[second] no physical page found that holds %x's code (LockPages said %x): nothing written", page, pfn);
   int ok = 0;
   if (alias) {
     memcpy(alias + (local & (ALIAS_PAGE - 1)), from, n);
